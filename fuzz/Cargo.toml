@@ -1,0 +1,20 @@
+[package]
+name = "artifactdiff-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+artifactdiff-core = { path = "../crates/artifactdiff-core" }
+artifactdiff-formats = { path = "../crates/artifactdiff-formats" }
+libfuzzer-sys = "0.4"
+
+[[bin]]
+name = "fuzz_parsers"
+path = "fuzz_targets/fuzz_parsers.rs"
+test = false
+doc = false
+bench = false

@@ -16,3 +16,12 @@ object.workspace = true
 similar.workspace = true
 tar.workspace = true
 zip.workspace = true
+
+[dev-dependencies]
+criterion.workspace = true
+proptest.workspace = true
+serde_json.workspace = true
+
+[[bench]]
+name = "comparators"
+harness = false

@@ -1,22 +1,16 @@
 # ArtifactDiff Progress Log
 
-## Milestone 5 — Persistent Cache and Safe HTML Reporting
+## Milestone 6 — Validation and Release v0.1
 
-**Status:** Complete (M5 gate passed)
+**Status:** Complete (v0.1 gates passed; unavailable external tools documented below)
 
 ### Files created or updated
-- `crates/artifactdiff-core`: `Cargo.toml` (added `serde_json`), `src/comparator.rs` (`Comparator::version()`), `src/cache.rs` (`PersistentCache`, `PersistentCacheConfig`, `PersistentCacheKey`, `semantic_options_digest`, `default_cache_dir`, `CACHE_SCHEMA_VERSION`, `DEFAULT_PERSISTENT_CACHE_MAX_BYTES`, `MAX_CACHE_ENTRY_BYTES`), `src/engine.rs` (`CompareOptions::persistent_cache`, `CompareContext::{persistent_cache, semantic_options_digest}`, top-level streaming hash cache lookup), `src/lib.rs`
-- `crates/artifactdiff-report`: `src/html.rs` (new), `src/lib.rs`
-- `crates/artifactdiff-cli`: `src/main.rs` (`--html`, `--cache`, `--no-cache`, `--cache-dir`, `--cache-max-size`), `tests/cli_m5.rs` (new)
-- `README.md`, `docs/PROGRESS.md`
-
-### Key design notes
-- No new external dependencies were added in Milestone 5 (uses existing `serde_json`, `blake3`, and `tempfile`).
-- Persistent cache keys hash length-prefixed unambiguous fields: `cache_schema_version | engine_version | comparator_id | comparator_version | left_content_digest | right_content_digest | semantic_options_digest`, preserving `(left, right)` directionality.
-- Records are stored atomically via `tempfile::NamedTempFile::new_in(&shard)` + `persist(&target)` with `payload_blake3` integrity verification. Any I/O, size, schema, key, or checksum mismatch is treated as a harmless cache miss (`None`). Incomplete nodes are never cached.
-- Eviction removes oldest `.json` shard files by modification time until total cache bytes are within `max_bytes` (`256 MiB` default).
-- Security note: cached records may contain extracted diff snippets from compared artifacts. The cache is disabled unless explicitly enabled (`--cache` or `--cache-dir`) and uses private local storage (`LOCALAPPDATA` on Windows, `XDG_CACHE_HOME` / `~/.cache` on Unix).
-- HTML reporter generates a self-contained HTML5 document with inline CSS only, zero `<script>` tags, zero external URLs/resources, and escapes `&`, `<`, `>`, `"`, `'`, and control characters on every artifact-controlled string.
+- Workspace root: `Cargo.toml` (added `proptest = "1"`, `exclude = ["fuzz"]`, `license = "MIT"`), `Cargo.lock`, `LICENSE` (new), `README.md`
+- Property tests: `crates/artifactdiff-formats/Cargo.toml` (dev-deps `proptest`, `serde_json`), `crates/artifactdiff-formats/tests/proptests.rs` (new)
+- Fuzz target & corpus: `fuzz/Cargo.toml` (new), `fuzz/fuzz_targets/fuzz_parsers.rs` (new), `fuzz/corpus/fuzz_parsers/{seed_text,seed_elf,seed_zip,seed_gzip,seed_ar}` (new)
+- Benchmark harness: `benches/run_benchmarks.py` (new)
+- CI: `.github/workflows/ci.yml` (new, `ubuntu-latest` + `windows-latest`)
+- Docs: `docs/ARCHITECTURE.md` (new), `docs/SECURITY.md` (new), `docs/BENCHMARKS.md` (new), `docs/PROGRESS.md`
 
 ### Verification results
 Toolchain: `rustc 1.99.0`, `cargo 1.99.0`, `clippy 0.1.99`, `rustfmt 1.10.0`.
@@ -24,9 +18,10 @@ Build env: VS 2019 BuildTools (`14.29.30133`) via `vcvars64.bat` and `CARGO_TARG
 
 1. `cargo fmt --all -- --check`: passed (exit 0).
 2. `cargo clippy --workspace --all-targets -- -D warnings`: passed (exit 0, zero warnings).
-3. `cargo test --workspace`: passed (exit 0, 76 passed, 0 failed, 0 ignored):
+3. `cargo test --workspace`: passed (exit 0, 81 passed, 0 failed, 0 ignored):
    - `artifactdiff-core` unit tests: 26 passed
    - `artifactdiff-formats` unit tests: 11 passed
+   - `artifactdiff-formats` property tests (`tests/proptests.rs`): 5 passed
    - `artifactdiff-report` unit tests: 3 passed
    - `artifactdiff-cli` unit tests: 1 passed
    - `artifactdiff-cli` integration tests (`tests/cli_m1.rs`): 12 passed
@@ -35,56 +30,42 @@ Build env: VS 2019 BuildTools (`14.29.30133`) via `vcvars64.bat` and `CARGO_TARG
    - `artifactdiff-cli` integration tests (`tests/cli_m4.rs`): 6 passed
    - `artifactdiff-cli` integration tests (`tests/cli_m5.rs`): 4 passed
    - doc-tests: 0 run across workspace crates
+4. `cargo build --release -p artifactdiff-cli`: passed (exit 0, 10.83s).
+5. `python benches/run_benchmarks.py --trials 5`: passed (exit 0); exact raw numbers recorded in `docs/BENCHMARKS.md`.
+   - `identical_64m`: `112.05 ms` median, `131,072` B peak managed memory.
+   - `changed_64m_early` / `late`: `97.49 ms` / `97.23 ms` median, `131,072` B peak managed memory.
+   - `tar_1000` (`t1`/`t2`/`t4`/`t8`): `85.82` / `83.92` / `87.20` / `84.88 ms`.
+   - `zip_1000` (`t1`/`t4`/`t8`): `95.53` / `93.83` / `93.69 ms`.
+   - `nested_targz_pruning`: `55.67 ms`.
+   - `limit_gzip_1m`: `26.35 ms`, exit `3` (`complete = False`).
+   - `cache_tar_1000_cold` (1 trial): `1180.99 ms`; `cache_tar_1000_warm`: `31.99 ms` (`cache_hits = 1`, `peak_mem = 0`).
+6. `cargo bench -p artifactdiff-formats` (`criterion 0.5.1`, 100 samples): passed (exit 0); exact intervals recorded in `docs/BENCHMARKS.md`:
+   - `raw_identical_1m`: `1.4787 ms`
+   - `raw_diff_1m_early`: `1.4860 ms`
+   - `raw_diff_1m_late`: `1.5079 ms`
+   - `text_diff_500_lines`: `195.67 µs`
+   - `format_detect_sample` (6 samples): `557.01 ns`
+   - `spool_64k_in_memory`: `25.979 µs`
 
-### Known limitations and unresolved items
-- Persistent cache uses sharded JSON files rather than `redb`; eviction scans shard directories after writes, which is simple and robust but slower than an indexed store at very high entry counts.
-- Persistent cache writes do not hold a cross-process eviction lock, so simultaneous evictions can cause harmless cache misses.
-- Top-level `--cache` hashes both regular inputs before dispatching; for cold runs on very large files this adds one sequential read pass.
-- Formal multi-trial benchmarks against Diffoscope, fuzz targets, property tests, architecture/security docs, and CI workflow remain for Milestone 6.
-- Duplicate ZIP member names still report `Incomplete` (`duplicate_zip_entries`) due to `zip` v2.6.1 central-directory deduplication.
+### Checks not executable on this host
+- `cargo fuzz run fuzz_parsers`: `cargo-fuzz` is not installed on this Windows host (the target manifest, source, and seed corpus are ready for nightly Linux CI).
+- Head-to-head Diffoscope baseline comparison: `diffoscope` is not installed on this Windows host; no Diffoscope numbers are reported.
+- Linux-only Unix special-file classification (`fifo`, `socket`, `char_device`, `block_device`) has not been executed on Linux yet.
 
----
-
-## Milestone 4 — Binary Intelligence
-
-**Status:** Complete (M4 gate passed, pushed as `08b77ce`)
-
-### Verification results (at M4 gate)
-- `cargo fmt --all -- --check`: passed.
-- `cargo clippy --workspace --all-targets -- -D warnings`: passed (zero warnings).
-- `cargo test --workspace`: 67 passed, 0 failed (22 core, 11 formats, 2 report, 1 CLI unit, 12 M1, 8 M2, 5 M3, 6 M4).
-
----
-
-## Milestone 3 — Performance Engine
-
-**Status:** Complete (M3 gate passed, pushed in `dd10267`)
-
-### Verification results (at M3 gate)
-- `cargo fmt --all -- --check`: passed.
-- `cargo clippy --workspace --all-targets -- -D warnings`: passed (zero warnings).
-- `cargo test --workspace`: 61 passed, 0 failed (22 core, 11 formats, 2 report, 1 CLI unit, 12 M1, 8 M2, 5 M3).
-- `cargo build --release -p artifactdiff-cli`: passed (26.22s).
-- Smoke run (200-entry TAR, single run): `--threads 1` = 37 ms; `--threads 8` = 28 ms (`peak_queued=198`).
-
----
-
-## Milestone 2 — Recursive Formats
-
-**Status:** Complete (M2 gate passed, pushed in `dd10267`)
-
-### Verification results (at M2 gate)
-- `cargo fmt --all -- --check`: passed.
-- `cargo clippy --workspace --all-targets -- -D warnings`: passed (zero warnings).
-- `cargo test --workspace`: 50 passed, 0 failed (16 core, 11 formats, 2 report, 1 CLI unit, 12 M1, 8 M2).
+### v0.1 Definition-of-Done Checklist
+- [x] Raw, text, directory, ZIP, TAR/gzip, basic ELF, and Unix `ar`/`.deb` comparison work end-to-end.
+- [x] Recursive differences, metadata changes, and residual raw differences are correctly represented.
+- [x] Bounded streaming/spooling, concurrency, resource accounting, and incomplete states are tested.
+- [x] Per-run deduplication and optional persistent versioned cache work.
+- [x] Terminal, versioned JSON, and script-free HTML output are deterministic and documented.
+- [x] Tests (81), clippy, formatting, and property tests pass; unavailable fuzz/Diffoscope checks documented.
+- [x] Reproducible measurements and honest limitations published in `docs/BENCHMARKS.md` and `docs/SECURITY.md`.
 
 ---
 
-## Milestone 1 — Foundation
-
-**Status:** Complete (M1 gate passed, pushed in `dd10267`)
-
-### Verification results (at M1 gate)
-- `cargo fmt --all -- --check`: passed.
-- `cargo clippy --workspace --all-targets -- -D warnings`: passed (zero warnings).
-- `cargo test --workspace`: 37 passed, 0 failed (13 core, 9 formats, 2 report, 1 CLI unit, 12 CLI integration).
+## Earlier Milestones
+- **Milestone 5 (Persistent Cache & Safe HTML):** Complete, pushed as `a353e17` (76 tests passing).
+- **Milestone 4 (ELF & Debian `ar`):** Complete, pushed as `08b77ce` (67 tests passing).
+- **Milestone 3 (Performance Engine):** Complete, pushed in `dd10267` (61 tests passing).
+- **Milestone 2 (Recursive Formats):** Complete, pushed in `dd10267` (50 tests passing).
+- **Milestone 1 (Foundation):** Complete, pushed in `dd10267` (37 tests passing).
