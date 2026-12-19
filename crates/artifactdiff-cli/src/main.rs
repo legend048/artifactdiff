@@ -7,10 +7,11 @@ use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
 use artifactdiff_core::{
-    BudgetConfig, CompareOptions, ComparisonEngine, ComparisonStatus, GIB, KIB, MIB,
+    default_cache_dir, BudgetConfig, CompareOptions, ComparisonEngine, ComparisonStatus,
+    PersistentCacheConfig, DEFAULT_PERSISTENT_CACHE_MAX_BYTES, GIB, KIB, MIB,
 };
 use artifactdiff_formats::default_registry;
-use artifactdiff_report::{escape_terminal_str, render_json, render_terminal};
+use artifactdiff_report::{escape_terminal_str, render_html, render_json, render_terminal};
 use clap::Parser;
 
 #[derive(Debug, Parser)]
@@ -27,6 +28,21 @@ struct Cli {
     /// Write JSON report to the given path (use '-' for stdout).
     #[arg(long, value_name = "PATH")]
     json: Option<PathBuf>,
+    /// Write a self-contained, script-free HTML report to the given path.
+    #[arg(long, value_name = "PATH")]
+    html: Option<PathBuf>,
+    /// Enable the persistent versioned local disk cache.
+    #[arg(long)]
+    cache: bool,
+    /// Disable the persistent disk cache (overrides --cache and --cache-dir).
+    #[arg(long)]
+    no_cache: bool,
+    /// Directory for the persistent disk cache (implies --cache unless --no-cache).
+    #[arg(long, value_name = "PATH")]
+    cache_dir: Option<PathBuf>,
+    /// Maximum persistent cache size (binary units: B, KiB, MiB, GiB, TiB).
+    #[arg(long, value_name = "SIZE", value_parser = parse_binary_size)]
+    cache_max_size: Option<u64>,
     /// Disable format-specific parsing and compare raw bytes only.
     #[arg(long)]
     shallow: bool,
@@ -107,10 +123,24 @@ fn run(cli: Cli) -> Result<ComparisonStatus> {
         budget.timeout = Some(Duration::from_secs(secs));
     }
 
+    let persistent_cache = if cli.no_cache {
+        None
+    } else if cli.cache || cli.cache_dir.is_some() {
+        Some(PersistentCacheConfig {
+            dir: cli.cache_dir.unwrap_or_else(default_cache_dir),
+            max_bytes: cli
+                .cache_max_size
+                .unwrap_or(DEFAULT_PERSISTENT_CACHE_MAX_BYTES),
+        })
+    } else {
+        None
+    };
+
     let mut options = CompareOptions {
         shallow: cli.shallow,
         budget,
         include_stats: cli.stats,
+        persistent_cache,
         ..CompareOptions::default()
     };
     if let Some(threads) = cli.threads {
@@ -119,6 +149,12 @@ fn run(cli: Cli) -> Result<ComparisonStatus> {
 
     let engine = ComparisonEngine::new(Arc::new(default_registry()));
     let report = engine.compare_paths(&cli.left, &cli.right, options)?;
+
+    if let Some(html_path) = &cli.html {
+        let html_output = render_html(&report);
+        fs::write(html_path, html_output)
+            .with_context(|| format!("failed to write HTML report to {}", html_path.display()))?;
+    }
 
     if let Some(json_path) = &cli.json {
         let json_output = render_json(&report, true).context("failed to serialize JSON report")?;

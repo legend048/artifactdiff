@@ -19,7 +19,10 @@ pub use budget::{
     TaskSlotGuard, TempGuard, GIB, KIB, MIB,
 };
 pub use cache::{
-    estimate_node_report_bytes, CachedEntry, DedupKey, RunDedupCache, DEFAULT_DEDUP_CACHE_CAPACITY,
+    default_cache_dir, estimate_node_report_bytes, semantic_options_digest, CachedEntry, DedupKey,
+    PersistentCache, PersistentCacheConfig, PersistentCacheKey, RunDedupCache,
+    CACHE_SCHEMA_VERSION, DEFAULT_DEDUP_CACHE_CAPACITY, DEFAULT_PERSISTENT_CACHE_MAX_BYTES,
+    MAX_CACHE_ENTRY_BYTES,
 };
 pub use comparator::{Comparator, ComparatorRegistry};
 pub use difference::{

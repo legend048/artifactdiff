@@ -1,7 +1,9 @@
-//! Terminal and JSON report renderers for ArtifactDiff.
+//! Terminal, JSON, and safe HTML report renderers for ArtifactDiff.
 
+pub mod html;
 pub mod json;
 pub mod terminal;
 
+pub use html::{escape_html, render_html};
 pub use json::render_json;
 pub use terminal::{escape_terminal_str, render_terminal};

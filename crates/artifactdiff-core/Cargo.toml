@@ -11,5 +11,6 @@ workspace = true
 blake3.workspace = true
 rayon.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true

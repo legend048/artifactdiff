@@ -1,9 +1,13 @@
+use std::io::Read;
 use std::path::Path;
 use std::sync::Arc;
 
 use crate::artifact::{Artifact, FileKind};
 use crate::budget::{BudgetConfig, BudgetTracker};
-use crate::cache::{estimate_node_report_bytes, DedupKey, RunDedupCache};
+use crate::cache::{
+    estimate_node_report_bytes, semantic_options_digest, DedupKey, PersistentCache,
+    PersistentCacheConfig, PersistentCacheKey, RunDedupCache,
+};
 use crate::comparator::ComparatorRegistry;
 use crate::difference::{
     ArtifactRef, ComparisonReport, ComparisonStatus, Diagnostic, DiffDetail, DiffKind, DiffNode,
@@ -20,6 +24,7 @@ pub struct CompareOptions {
     pub budget: BudgetConfig,
     pub include_stats: bool,
     pub threads: usize,
+    pub persistent_cache: Option<PersistentCacheConfig>,
 }
 
 impl Default for CompareOptions {
@@ -32,6 +37,7 @@ impl Default for CompareOptions {
             budget: BudgetConfig::default(),
             include_stats: false,
             threads,
+            persistent_cache: None,
         }
     }
 }
@@ -45,10 +51,12 @@ pub struct CompareContext {
     pub registry: Arc<ComparatorRegistry>,
     pub scheduler: Arc<Scheduler>,
     pub dedup_cache: Arc<RunDedupCache>,
+    pub persistent_cache: Option<Arc<PersistentCache>>,
+    pub semantic_options_digest: String,
 }
 
 impl CompareContext {
-    /// Produce a child context at `depth + 1` sharing budget, scheduler, and dedup cache.
+    /// Produce a child context at `depth + 1` sharing budget, scheduler, and caches.
     pub fn child(&self) -> Self {
         Self {
             budget: Arc::clone(&self.budget),
@@ -57,6 +65,8 @@ impl CompareContext {
             registry: Arc::clone(&self.registry),
             scheduler: Arc::clone(&self.scheduler),
             dedup_cache: Arc::clone(&self.dedup_cache),
+            persistent_cache: self.persistent_cache.clone(),
+            semantic_options_digest: self.semantic_options_digest.clone(),
         }
     }
 
@@ -121,11 +131,41 @@ impl CompareContext {
             return Ok(node);
         }
 
+        let pkey = child_ctx.persistent_cache.as_ref().map(|_| {
+            PersistentCacheKey::new(
+                comparator.name(),
+                comparator.version(),
+                left_blake3,
+                right_blake3,
+                &child_ctx.semantic_options_digest,
+            )
+        });
+        if let (Some(pcache), Some(ref pk)) = (&child_ctx.persistent_cache, &pkey) {
+            if let Some(hit) = pcache.get(pk) {
+                if let Err(exceeded) = child_ctx
+                    .budget
+                    .record_report_bytes(hit.estimated_report_bytes)
+                {
+                    return Ok(incomplete_with_limit(node_path, exceeded));
+                }
+                child_ctx.budget.record_cache_hit();
+                child_ctx
+                    .dedup_cache
+                    .insert(key, &hit.node, hit.estimated_report_bytes);
+                let mut node = hit.node;
+                node.path = node_path;
+                return Ok(node);
+            }
+        }
+
         match comparator.compare(left, right, &child_ctx) {
             Ok(mut node) => {
                 if !node.has_incomplete() {
                     let est = estimate_node_report_bytes(&node);
                     child_ctx.dedup_cache.insert(key, &node, est);
+                    if let (Some(pcache), Some(pk)) = (&child_ctx.persistent_cache, pkey) {
+                        pcache.put(pk, &node, est);
+                    }
                 }
                 node.path = node_path;
                 Ok(node)
@@ -171,6 +211,16 @@ impl ComparisonEngine {
         let budget = BudgetTracker::new(options.budget.clone());
         let scheduler = Arc::new(Scheduler::new(options.threads)?);
         let dedup_cache = Arc::new(RunDedupCache::default());
+        let persistent_cache = options
+            .persistent_cache
+            .as_ref()
+            .map(|cfg| Arc::new(PersistentCache::open(cfg)));
+        let options_digest = semantic_options_digest(
+            options.shallow,
+            options.budget.max_text_bytes,
+            options.budget.max_text_lines,
+            options.budget.max_elf_bytes,
+        );
         let ctx = CompareContext {
             budget: Arc::clone(&budget),
             options: options.clone(),
@@ -178,10 +228,21 @@ impl ComparisonEngine {
             registry: Arc::clone(&self.registry),
             scheduler,
             dedup_cache,
+            persistent_cache,
+            semantic_options_digest: options_digest,
         };
 
         let mut diagnostics = Vec::new();
-        let mut root = compare_node_with_ctx(left, right, &ctx, ArtifactPath::root())?;
+        let mut root = if let Some(ref pcache) = ctx.persistent_cache {
+            if left.meta.file_kind == FileKind::Regular && right.meta.file_kind == FileKind::Regular
+            {
+                compare_root_with_persistent_cache(left, right, &ctx, pcache)?
+            } else {
+                compare_node_with_ctx(left, right, &ctx, ArtifactPath::root())?
+            }
+        } else {
+            compare_node_with_ctx(left, right, &ctx, ArtifactPath::root())?
+        };
         root.canonical_sort();
 
         collect_diagnostics(&root, &mut diagnostics);
@@ -215,6 +276,80 @@ impl ComparisonEngine {
             stats,
         })
     }
+}
+
+fn compare_root_with_persistent_cache(
+    left: &Artifact,
+    right: &Artifact,
+    ctx: &CompareContext,
+    pcache: &PersistentCache,
+) -> Result<DiffNode, CompareError> {
+    if let Err(exceeded) = ctx.budget.check_depth(ctx.depth) {
+        return Ok(incomplete_with_limit(ArtifactPath::root(), exceeded));
+    }
+    if let Err(exceeded) = ctx.budget.check_deadline() {
+        return Ok(incomplete_with_limit(ArtifactPath::root(), exceeded));
+    }
+    let left_hash = match hash_artifact_streaming(left, ctx)? {
+        Ok(h) => h,
+        Err(exceeded) => return Ok(incomplete_with_limit(ArtifactPath::root(), exceeded)),
+    };
+    let right_hash = match hash_artifact_streaming(right, ctx)? {
+        Ok(h) => h,
+        Err(exceeded) => return Ok(incomplete_with_limit(ArtifactPath::root(), exceeded)),
+    };
+    let comparator = if ctx.options.shallow {
+        ctx.registry.raw_fallback()
+    } else {
+        ctx.registry.select(left.format, right.format)
+    };
+    let pkey = PersistentCacheKey::new(
+        comparator.name(),
+        comparator.version(),
+        left_hash,
+        right_hash,
+        &ctx.semantic_options_digest,
+    );
+
+    if let Some(hit) = pcache.get(&pkey) {
+        if let Err(exceeded) = ctx.budget.record_report_bytes(hit.estimated_report_bytes) {
+            return Ok(incomplete_with_limit(ArtifactPath::root(), exceeded));
+        }
+        ctx.budget.record_cache_hit();
+        let mut node = hit.node;
+        node.path = ArtifactPath::root();
+        return Ok(node);
+    }
+
+    let node = compare_node_with_ctx(left, right, ctx, ArtifactPath::root())?;
+    if !node.has_incomplete() {
+        let est = estimate_node_report_bytes(&node);
+        pcache.put(pkey, &node, est);
+    }
+    Ok(node)
+}
+
+fn hash_artifact_streaming(
+    artifact: &Artifact,
+    ctx: &CompareContext,
+) -> Result<Result<String, crate::budget::BudgetExceeded>, CompareError> {
+    let mut reader = artifact.open_reader()?;
+    let mut hasher = blake3::Hasher::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        if let Err(exceeded) = ctx.budget.check_deadline() {
+            return Ok(Err(exceeded));
+        }
+        let n = match reader.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(CompareError::io(artifact.path.display_escaped(), e)),
+        };
+        ctx.budget.record_bytes_read(n as u64);
+        hasher.update(&buf[..n]);
+    }
+    Ok(Ok(hasher.finalize().to_hex().to_string()))
 }
 
 fn compare_node_with_ctx(

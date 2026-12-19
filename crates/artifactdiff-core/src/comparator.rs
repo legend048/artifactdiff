@@ -11,6 +11,10 @@ use crate::error::CompareError;
 /// completeness tracking, and canonical ordering.
 pub trait Comparator: Send + Sync {
     fn name(&self) -> &'static str;
+    /// Comparator version included in persistent cache keys for invalidation.
+    fn version(&self) -> u32 {
+        1
+    }
     fn supports(&self, format: Format) -> bool;
     fn compare(
         &self,

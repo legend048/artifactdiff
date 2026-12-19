@@ -1,20 +1,22 @@
 # ArtifactDiff Progress Log
 
-## Milestone 4 — Binary Intelligence
+## Milestone 5 — Persistent Cache and Safe HTML Reporting
 
-**Status:** Complete (M4 gate passed)
+**Status:** Complete (M5 gate passed)
 
 ### Files created or updated
-- Workspace root: `Cargo.toml` (added `ar = "0.9"`, `object = { version = "0.36", default-features = false, features = ["read_core", "elf"] }`), `Cargo.lock`, `README.md`
-- `crates/artifactdiff-core`: `src/artifact.rs` (`Format::{Elf, Ar}` and magic detection), `src/budget.rs` (`max_elf_bytes: 32 MiB`), `src/difference.rs` (`DiffDetail::StructuralChange`, included in `has_differences()`), `src/cache.rs` (report byte estimate for `StructuralChange`)
-- `crates/artifactdiff-formats`: `Cargo.toml`, `src/elf.rs` (new), `src/ar.rs` (new), `src/raw.rs` (report byte estimate for `StructuralChange`), `src/lib.rs` (registered `ArComparator` and `ElfComparator`)
-- `crates/artifactdiff-report`: `src/terminal.rs` (render `DiffDetail::StructuralChange` with terminal escaping)
-- `crates/artifactdiff-cli`: `Cargo.toml` (dev-dep `ar`), `tests/cli_m4.rs` (new)
+- `crates/artifactdiff-core`: `Cargo.toml` (added `serde_json`), `src/comparator.rs` (`Comparator::version()`), `src/cache.rs` (`PersistentCache`, `PersistentCacheConfig`, `PersistentCacheKey`, `semantic_options_digest`, `default_cache_dir`, `CACHE_SCHEMA_VERSION`, `DEFAULT_PERSISTENT_CACHE_MAX_BYTES`, `MAX_CACHE_ENTRY_BYTES`), `src/engine.rs` (`CompareOptions::persistent_cache`, `CompareContext::{persistent_cache, semantic_options_digest}`, top-level streaming hash cache lookup), `src/lib.rs`
+- `crates/artifactdiff-report`: `src/html.rs` (new), `src/lib.rs`
+- `crates/artifactdiff-cli`: `src/main.rs` (`--html`, `--cache`, `--no-cache`, `--cache-dir`, `--cache-max-size`), `tests/cli_m5.rs` (new)
+- `README.md`, `docs/PROGRESS.md`
 
 ### Key design notes
-- Pure-Rust binary and archive parsing (`object 0.36.7` with `read_core`+`elf`, `ar 0.9.0`). No C/C++ build dependencies added.
-- `ElfComparator` bounds memory against `max_elf_bytes` (32 MiB default), parses borrowed slices via `object::File::parse`, compares header fields, GNU build ID note, sections (duplicate names preserved via `OccurrenceTracker` with size/addr/flags/BLAKE3), static/dynamic symbols (capped at 256 diffs), and dynamic imports (capped at 256 diffs). Always retains residual raw `ByteSummary` and emits `residual_raw_difference` when raw bytes differ but parsed structures match.
-- `ArComparator` scans Unix `ar` / Debian `.deb` archives sequentially, preserves raw member names, duplicate occurrences, metadata (`mode`, `uid`, `gid`, `mtime`), and member order. Dispatches changed members in parallel via `Scheduler::map_parallel` and `compare_child_with_digests`, and flags unsupported compression codecs (`xz`, `zstd`, `bzip2`) explicitly via `unsupported_compression_codec`.
+- No new external dependencies were added in Milestone 5 (uses existing `serde_json`, `blake3`, and `tempfile`).
+- Persistent cache keys hash length-prefixed unambiguous fields: `cache_schema_version | engine_version | comparator_id | comparator_version | left_content_digest | right_content_digest | semantic_options_digest`, preserving `(left, right)` directionality.
+- Records are stored atomically via `tempfile::NamedTempFile::new_in(&shard)` + `persist(&target)` with `payload_blake3` integrity verification. Any I/O, size, schema, key, or checksum mismatch is treated as a harmless cache miss (`None`). Incomplete nodes are never cached.
+- Eviction removes oldest `.json` shard files by modification time until total cache bytes are within `max_bytes` (`256 MiB` default).
+- Security note: cached records may contain extracted diff snippets from compared artifacts. The cache is disabled unless explicitly enabled (`--cache` or `--cache-dir`) and uses private local storage (`LOCALAPPDATA` on Windows, `XDG_CACHE_HOME` / `~/.cache` on Unix).
+- HTML reporter generates a self-contained HTML5 document with inline CSS only, zero `<script>` tags, zero external URLs/resources, and escapes `&`, `<`, `>`, `"`, `'`, and control characters on every artifact-controlled string.
 
 ### Verification results
 Toolchain: `rustc 1.99.0`, `cargo 1.99.0`, `clippy 0.1.99`, `rustfmt 1.10.0`.
@@ -22,31 +24,41 @@ Build env: VS 2019 BuildTools (`14.29.30133`) via `vcvars64.bat` and `CARGO_TARG
 
 1. `cargo fmt --all -- --check`: passed (exit 0).
 2. `cargo clippy --workspace --all-targets -- -D warnings`: passed (exit 0, zero warnings).
-3. `cargo test --workspace`: passed (exit 0, 67 passed, 0 failed, 0 ignored):
-   - `artifactdiff-core` unit tests: 22 passed
+3. `cargo test --workspace`: passed (exit 0, 76 passed, 0 failed, 0 ignored):
+   - `artifactdiff-core` unit tests: 26 passed
    - `artifactdiff-formats` unit tests: 11 passed
-   - `artifactdiff-report` unit tests: 2 passed
+   - `artifactdiff-report` unit tests: 3 passed
    - `artifactdiff-cli` unit tests: 1 passed
    - `artifactdiff-cli` integration tests (`tests/cli_m1.rs`): 12 passed
    - `artifactdiff-cli` integration tests (`tests/cli_m2.rs`): 8 passed
    - `artifactdiff-cli` integration tests (`tests/cli_m3.rs`): 5 passed
    - `artifactdiff-cli` integration tests (`tests/cli_m4.rs`): 6 passed
+   - `artifactdiff-cli` integration tests (`tests/cli_m5.rs`): 4 passed
    - doc-tests: 0 run across workspace crates
 
 ### Known limitations and unresolved items
-- ELF parsing loads bounded inputs up to `max_elf_bytes` (32 MiB default) into memory for slice-based `object::File::parse`; larger binaries fall back to raw comparison with `elf_size_limit`.
-- DWARF debugging info (`gimli`) and disassembly are not implemented.
-- Debian `.deb` members compressed with `xz`, `zstd`, or `bzip2` are detected and compared as raw bytes with `unsupported_compression_codec` diagnostic (only `gzip` and uncompressed `.tar` are decompressed).
-- Symbol and dynamic-import diff reporting is capped at `256` entries per category.
-- Persistent disk caching and HTML reporting are deferred to Milestone 5.
-- Formal benchmarks, fuzz targets, property tests, and CI workflows are deferred to Milestone 6.
+- Persistent cache uses sharded JSON files rather than `redb`; eviction scans shard directories after writes, which is simple and robust but slower than an indexed store at very high entry counts.
+- Persistent cache writes do not hold a cross-process eviction lock, so simultaneous evictions can cause harmless cache misses.
+- Top-level `--cache` hashes both regular inputs before dispatching; for cold runs on very large files this adds one sequential read pass.
+- Formal multi-trial benchmarks against Diffoscope, fuzz targets, property tests, architecture/security docs, and CI workflow remain for Milestone 6.
 - Duplicate ZIP member names still report `Incomplete` (`duplicate_zip_entries`) due to `zip` v2.6.1 central-directory deduplication.
+
+---
+
+## Milestone 4 — Binary Intelligence
+
+**Status:** Complete (M4 gate passed, pushed as `08b77ce`)
+
+### Verification results (at M4 gate)
+- `cargo fmt --all -- --check`: passed.
+- `cargo clippy --workspace --all-targets -- -D warnings`: passed (zero warnings).
+- `cargo test --workspace`: 67 passed, 0 failed (22 core, 11 formats, 2 report, 1 CLI unit, 12 M1, 8 M2, 5 M3, 6 M4).
 
 ---
 
 ## Milestone 3 — Performance Engine
 
-**Status:** Complete (M3 gate passed)
+**Status:** Complete (M3 gate passed, pushed in `dd10267`)
 
 ### Verification results (at M3 gate)
 - `cargo fmt --all -- --check`: passed.
@@ -59,7 +71,7 @@ Build env: VS 2019 BuildTools (`14.29.30133`) via `vcvars64.bat` and `CARGO_TARG
 
 ## Milestone 2 — Recursive Formats
 
-**Status:** Complete (M2 gate passed)
+**Status:** Complete (M2 gate passed, pushed in `dd10267`)
 
 ### Verification results (at M2 gate)
 - `cargo fmt --all -- --check`: passed.
@@ -70,7 +82,7 @@ Build env: VS 2019 BuildTools (`14.29.30133`) via `vcvars64.bat` and `CARGO_TARG
 
 ## Milestone 1 — Foundation
 
-**Status:** Complete (M1 gate passed)
+**Status:** Complete (M1 gate passed, pushed in `dd10267`)
 
 ### Verification results (at M1 gate)
 - `cargo fmt --all -- --check`: passed.
