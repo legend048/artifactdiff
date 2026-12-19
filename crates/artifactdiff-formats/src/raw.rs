@@ -241,6 +241,16 @@ pub(crate) fn estimate_detail_bytes(detail: &DiffDetail) -> u64 {
             .saturating_add(field.len() as u64)
             .saturating_add(left.len() as u64)
             .saturating_add(right.len() as u64),
+        DiffDetail::StructuralChange {
+            category,
+            item,
+            left,
+            right,
+        } => 40u64
+            .saturating_add(category.len() as u64)
+            .saturating_add(item.len() as u64)
+            .saturating_add(left.as_deref().map_or(0, |s| s.len() as u64))
+            .saturating_add(right.as_deref().map_or(0, |s| s.len() as u64)),
         DiffDetail::TypeChange { .. } => 48,
         DiffDetail::Diagnostic(diag) => 32u64
             .saturating_add(diag.code.len() as u64)

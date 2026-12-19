@@ -32,6 +32,8 @@ pub struct BudgetConfig {
     pub max_text_bytes: u64,
     /// Maximum line count per artifact eligible for text diffing.
     pub max_text_lines: usize,
+    /// Maximum per-artifact size eligible for in-memory ELF parsing.
+    pub max_elf_bytes: u64,
     /// Optional cooperative execution timeout.
     pub timeout: Option<Duration>,
 }
@@ -48,6 +50,7 @@ impl Default for BudgetConfig {
             max_queued_tasks: 1024,
             max_text_bytes: 4 * MIB,
             max_text_lines: 50_000,
+            max_elf_bytes: 32 * MIB,
             timeout: None,
         }
     }

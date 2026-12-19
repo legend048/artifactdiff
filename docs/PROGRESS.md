@@ -1,22 +1,20 @@
 # ArtifactDiff Progress Log
 
-## Milestone 3 — Performance Engine
+## Milestone 4 — Binary Intelligence
 
-**Status:** Complete (M3 gate passed)
+**Status:** Complete (M4 gate passed)
 
 ### Files created or updated
-- Workspace root: `Cargo.toml` (added `rayon = "1"`), `Cargo.lock`, `README.md`
-- `crates/artifactdiff-core`: `Cargo.toml` (added `rayon`), `src/scheduler.rs` (new), `src/cache.rs` (new), `src/budget.rs` (`max_queued_tasks`, `BudgetResource::Cancelled`, `cancel`, `is_cancelled`, `try_reserve_queued_task`, `TaskSlotGuard`, `record_cache_hit`, `ComparisonStats::{cache_hits, peak_queued_tasks}`), `src/engine.rs` (`CompareOptions::threads`, `CompareContext::{scheduler, dedup_cache, compare_child_with_digests}`), `src/lib.rs`
-- `crates/artifactdiff-formats`: `src/directory.rs`, `src/tar.rs`, `src/zip.rs`, `src/gzip.rs`, `src/raw.rs` (test initializers)
-- `crates/artifactdiff-report`: `src/terminal.rs` (print `cache_hits` and `peak_queued_tasks` in `--stats`)
-- `crates/artifactdiff-cli`: `src/main.rs` (`--threads` flag, validated `>= 1`), `tests/cli_m3.rs` (new)
+- Workspace root: `Cargo.toml` (added `ar = "0.9"`, `object = { version = "0.36", default-features = false, features = ["read_core", "elf"] }`), `Cargo.lock`, `README.md`
+- `crates/artifactdiff-core`: `src/artifact.rs` (`Format::{Elf, Ar}` and magic detection), `src/budget.rs` (`max_elf_bytes: 32 MiB`), `src/difference.rs` (`DiffDetail::StructuralChange`, included in `has_differences()`), `src/cache.rs` (report byte estimate for `StructuralChange`)
+- `crates/artifactdiff-formats`: `Cargo.toml`, `src/elf.rs` (new), `src/ar.rs` (new), `src/raw.rs` (report byte estimate for `StructuralChange`), `src/lib.rs` (registered `ArComparator` and `ElfComparator`)
+- `crates/artifactdiff-report`: `src/terminal.rs` (render `DiffDetail::StructuralChange` with terminal escaping)
+- `crates/artifactdiff-cli`: `Cargo.toml` (dev-dep `ar`), `tests/cli_m4.rs` (new)
 
 ### Key design notes
-- `Scheduler` wraps an optional fixed-size `rayon::ThreadPool` (`None` when `workers == 1` to avoid pool overhead). Backpressure uses non-blocking `BudgetTracker::try_reserve_queued_task()`: when `max_queued_tasks` is reached, overflow items run inline on the calling thread rather than waiting on capacity held by child tasks, preventing nested deadlocks.
-- On the first fatal `CompareError`, `Scheduler::map_parallel` calls `budget.cancel()` so sibling tasks exit cooperatively at the next `check_deadline()` check, releasing all RAII guards.
-- `RunDedupCache` uses directional keys `(comparator_id, left_blake3, right_blake3, shallow)`, strips root paths before storing, respects bounded capacity (`16,384` entries default), never caches incomplete nodes, and charges estimated report bytes on every cache hit.
-- `DirectoryComparator`, `TarComparator`, and `ZipComparator` dispatch independent matched entry comparisons via `Scheduler::map_parallel`. `TarComparator`, `ZipComparator`, and `GzipComparator` call `compare_child_with_digests` for per-run deduplication.
-- Canonical sorting in `ComparisonEngine` preserves identical JSON output across worker counts.
+- Pure-Rust binary and archive parsing (`object 0.36.7` with `read_core`+`elf`, `ar 0.9.0`). No C/C++ build dependencies added.
+- `ElfComparator` bounds memory against `max_elf_bytes` (32 MiB default), parses borrowed slices via `object::File::parse`, compares header fields, GNU build ID note, sections (duplicate names preserved via `OccurrenceTracker` with size/addr/flags/BLAKE3), static/dynamic symbols (capped at 256 diffs), and dynamic imports (capped at 256 diffs). Always retains residual raw `ByteSummary` and emits `residual_raw_difference` when raw bytes differ but parsed structures match.
+- `ArComparator` scans Unix `ar` / Debian `.deb` archives sequentially, preserves raw member names, duplicate occurrences, metadata (`mode`, `uid`, `gid`, `mtime`), and member order. Dispatches changed members in parallel via `Scheduler::map_parallel` and `compare_child_with_digests`, and flags unsupported compression codecs (`xz`, `zstd`, `bzip2`) explicitly via `unsupported_compression_codec`.
 
 ### Verification results
 Toolchain: `rustc 1.99.0`, `cargo 1.99.0`, `clippy 0.1.99`, `rustfmt 1.10.0`.
@@ -24,7 +22,7 @@ Build env: VS 2019 BuildTools (`14.29.30133`) via `vcvars64.bat` and `CARGO_TARG
 
 1. `cargo fmt --all -- --check`: passed (exit 0).
 2. `cargo clippy --workspace --all-targets -- -D warnings`: passed (exit 0, zero warnings).
-3. `cargo test --workspace`: passed (exit 0, 61 passed, 0 failed, 0 ignored):
+3. `cargo test --workspace`: passed (exit 0, 67 passed, 0 failed, 0 ignored):
    - `artifactdiff-core` unit tests: 22 passed
    - `artifactdiff-formats` unit tests: 11 passed
    - `artifactdiff-report` unit tests: 2 passed
@@ -32,24 +30,30 @@ Build env: VS 2019 BuildTools (`14.29.30133`) via `vcvars64.bat` and `CARGO_TARG
    - `artifactdiff-cli` integration tests (`tests/cli_m1.rs`): 12 passed
    - `artifactdiff-cli` integration tests (`tests/cli_m2.rs`): 8 passed
    - `artifactdiff-cli` integration tests (`tests/cli_m3.rs`): 5 passed
+   - `artifactdiff-cli` integration tests (`tests/cli_m4.rs`): 6 passed
    - doc-tests: 0 run across workspace crates
-4. `cargo build --release -p artifactdiff-cli`: passed (exit 0, 26.22s).
-
-### Release timing smoke check (single run, not a formal benchmark)
-- Host CPU: `AMD Ryzen AI 9 HX 370 w/ Radeon 890M (24 logical processors)`
-- Workload: generated 200-entry TAR (200 lines per entry, 100 changed entries)
-- `--threads 1`: `exit=1 elapsed_ms=37 bytes_read=3910880 expanded_bytes=1432800 peak_mem=1439388 peak_temp=0 cache_hits=0 peak_queued=0`
-- `--threads 8`: `exit=1 elapsed_ms=28 bytes_read=3910880 expanded_bytes=1432800 peak_mem=1439412 peak_temp=0 cache_hits=0 peak_queued=198`
-- Observation: for small (~3.5 KB) entries, sequential TAR scanning and initial raw comparison dominate the runtime floor; formal multi-trial benchmarks with larger workloads are scheduled for M6.
 
 ### Known limitations and unresolved items
-- `ZipComparator` and `TarComparator` still scan/spool archive entries sequentially before dispatching recursive comparisons in parallel.
-- `RunDedupCache` is per-run in-memory only; persistent disk caching is deferred to Milestone 5.
-- `DirectoryComparator` does not pre-hash files, so duplicate directory entries do not hit `RunDedupCache`.
-- Duplicate ZIP member names report `Incomplete` (`duplicate_zip_entries`) due to `zip` v2.6.1 central-directory deduplication; ZIP64 central-directory duplicate detection is skipped.
-- ELF and Debian `ar` comparators are deferred to Milestone 4.
-- HTML reporting and persistent cache are deferred to Milestone 5.
-- Single timing run above is a smoke check only; formal repeated-trial benchmarking against a pinned Diffoscope baseline belongs to Milestone 6.
+- ELF parsing loads bounded inputs up to `max_elf_bytes` (32 MiB default) into memory for slice-based `object::File::parse`; larger binaries fall back to raw comparison with `elf_size_limit`.
+- DWARF debugging info (`gimli`) and disassembly are not implemented.
+- Debian `.deb` members compressed with `xz`, `zstd`, or `bzip2` are detected and compared as raw bytes with `unsupported_compression_codec` diagnostic (only `gzip` and uncompressed `.tar` are decompressed).
+- Symbol and dynamic-import diff reporting is capped at `256` entries per category.
+- Persistent disk caching and HTML reporting are deferred to Milestone 5.
+- Formal benchmarks, fuzz targets, property tests, and CI workflows are deferred to Milestone 6.
+- Duplicate ZIP member names still report `Incomplete` (`duplicate_zip_entries`) due to `zip` v2.6.1 central-directory deduplication.
+
+---
+
+## Milestone 3 — Performance Engine
+
+**Status:** Complete (M3 gate passed)
+
+### Verification results (at M3 gate)
+- `cargo fmt --all -- --check`: passed.
+- `cargo clippy --workspace --all-targets -- -D warnings`: passed (zero warnings).
+- `cargo test --workspace`: 61 passed, 0 failed (22 core, 11 formats, 2 report, 1 CLI unit, 12 M1, 8 M2, 5 M3).
+- `cargo build --release -p artifactdiff-cli`: passed (26.22s).
+- Smoke run (200-entry TAR, single run): `--threads 1` = 37 ms; `--threads 8` = 28 ms (`peak_queued=198`).
 
 ---
 

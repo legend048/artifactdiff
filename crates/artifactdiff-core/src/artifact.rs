@@ -40,7 +40,7 @@ impl FileKind {
     }
 }
 
-/// Detected artifact format (Milestones 1 and 2).
+/// Detected artifact format (Milestones 1 through 4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Format {
@@ -50,6 +50,8 @@ pub enum Format {
     Zip,
     Tar,
     Gzip,
+    Elf,
+    Ar,
 }
 
 /// Backing storage for an artifact.
@@ -287,6 +289,16 @@ pub fn detect_format_from_sample(sample: &[u8]) -> Format {
         return Format::Raw;
     }
 
+    // ELF magic bytes: 0x7f 'E' 'L' 'F'.
+    if sample.len() >= 4 && &sample[..4] == b"\x7fELF" {
+        return Format::Elf;
+    }
+
+    // Unix ar archive / Debian .deb magic: "!<arch>\n".
+    if sample.len() >= 8 && &sample[..8] == b"!<arch>\n" {
+        return Format::Ar;
+    }
+
     // Gzip header magic (RFC 1952): ID1=0x1f, ID2=0x8b, CM=0x08 (deflate).
     if sample.len() >= 3 && sample[0] == 0x1f && sample[1] == 0x8b && sample[2] == 0x08 {
         return Format::Gzip;
@@ -427,5 +439,14 @@ mod tests {
         // Corrupted checksum should fall back to raw.
         tar_hdr[148] = b'9';
         assert_eq!(detect_format_from_sample(&tar_hdr), Format::Raw);
+
+        assert_eq!(
+            detect_format_from_sample(b"\x7fELF\x02\x01\x01\x00"),
+            Format::Elf
+        );
+        assert_eq!(
+            detect_format_from_sample(b"!<arch>\ndebian-binary/"),
+            Format::Ar
+        );
     }
 }

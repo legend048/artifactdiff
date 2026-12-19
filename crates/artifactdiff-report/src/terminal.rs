@@ -173,6 +173,29 @@ fn render_node(out: &mut String, node: &DiffNode, indent: usize) {
                     escape_terminal_str(right)
                 );
             }
+            DiffDetail::StructuralChange {
+                category,
+                item,
+                left,
+                right,
+            } => {
+                let l = left
+                    .as_deref()
+                    .map(escape_terminal_str)
+                    .unwrap_or_else(|| "<none>".to_string());
+                let r = right
+                    .as_deref()
+                    .map(escape_terminal_str)
+                    .unwrap_or_else(|| "<none>".to_string());
+                let _ = writeln!(
+                    out,
+                    "{pad}  structural [{}] {}: {} -> {}",
+                    escape_terminal_str(category),
+                    escape_terminal_str(item),
+                    l,
+                    r
+                );
+            }
             DiffDetail::TypeChange { left, right } => {
                 let _ = writeln!(out, "{pad}  type: {} -> {}", left.as_str(), right.as_str());
             }

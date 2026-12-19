@@ -121,6 +121,12 @@ pub enum DiffDetail {
         left: String,
         right: String,
     },
+    StructuralChange {
+        category: String,
+        item: String,
+        left: Option<String>,
+        right: Option<String>,
+    },
     TypeChange {
         left: FileKind,
         right: FileKind,
@@ -191,6 +197,7 @@ impl DiffNode {
                     ..
                 } | DiffDetail::TextHunk { .. }
                     | DiffDetail::MetadataChange { .. }
+                    | DiffDetail::StructuralChange { .. }
                     | DiffDetail::TypeChange { .. }
             )
         });
