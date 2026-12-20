@@ -106,6 +106,43 @@ def summarize(name: str, trials: list[dict]) -> dict:
     }
 
 
+def run_diffoscope_trial(
+    diffoscope: str, left: Path, right: Path, report_path: Path, timeout: float
+) -> dict:
+    cmd = [diffoscope, "--json", str(report_path), str(left), str(right)]
+    t0 = time.perf_counter()
+    try:
+        proc = subprocess.run(
+            cmd,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=timeout,
+            check=False,
+        )
+        return {
+            "exit_code": proc.returncode,
+            "wall_ms": (time.perf_counter() - t0) * 1000.0,
+            "timed_out": False,
+        }
+    except subprocess.TimeoutExpired:
+        return {
+            "exit_code": None,
+            "wall_ms": timeout * 1000.0,
+            "timed_out": True,
+        }
+
+
+def get_diffoscope_version(diffoscope: str) -> str:
+    proc = subprocess.run(
+        [diffoscope, "--version"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    out = (proc.stdout or proc.stderr).strip()
+    return out.splitlines()[0] if out else "unknown"
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Run ArtifactDiff end-to-end benchmarks.")
     parser.add_argument(
@@ -113,7 +150,17 @@ def main() -> int:
         default=str(Path(__file__).resolve().parent.parent / "target" / "release" / ("artifactdiff.exe" if os.name == "nt" else "artifactdiff")),
         help="Path to artifactdiff release binary.",
     )
+    parser.add_argument(
+        "--diffoscope",
+        help="Optional path to a pinned diffoscope binary for head-to-head comparison.",
+    )
     parser.add_argument("--trials", type=int, default=5, help="Trials per workload.")
+    parser.add_argument(
+        "--timeout",
+        type=float,
+        default=30.0,
+        help="Per-trial timeout in seconds for Diffoscope runs (default: 30).",
+    )
     parser.add_argument("--json-out", help="Optional path to write raw JSON results.")
     args = parser.parse_args()
 
@@ -121,8 +168,13 @@ def main() -> int:
     if not Path(binary).exists():
         print(f"error: binary not found at {binary}", file=sys.stderr)
         return 2
+    if args.diffoscope and not Path(args.diffoscope).exists():
+        print(f"error: diffoscope not found at {args.diffoscope}", file=sys.stderr)
+        return 2
 
+    diffoscope_version = get_diffoscope_version(args.diffoscope) if args.diffoscope else None
     results = []
+    comparisons = []
     with tempfile.TemporaryDirectory(prefix="artifactdiff_bench_") as td:
         base = Path(td)
         report_path = base / "report.json"
@@ -183,7 +235,52 @@ def main() -> int:
 
         for name, left, right, extra in workloads:
             trials = [run_trial(binary, left, right, extra, report_path) for _ in range(args.trials)]
-            results.append(summarize(name, trials))
+            summary = summarize(name, trials)
+            results.append(summary)
+
+        if args.diffoscope:
+            ds_report_path = base / "diffoscope_report.json"
+            shared_workloads = [
+                ("identical_64m", f_id_a, f_id_b),
+                ("changed_64m_early", f_id_a, f_early_b),
+                ("changed_64m_late", f_id_a, f_late_b),
+                ("tar_1000_t8", tar_a, tar_b),
+                ("zip_1000_t8", zip_a, zip_b),
+                ("nested_targz_pruning", tgz_a, tgz_b),
+            ]
+            by_name = {r["workload"]: r for r in results}
+            for name, left, right in shared_workloads:
+                ds_trials = [
+                    run_diffoscope_trial(
+                        args.diffoscope, left, right, ds_report_path, args.timeout
+                    )
+                    for _ in range(args.trials)
+                ]
+                timed_out = any(t["timed_out"] for t in ds_trials)
+                ad_median = by_name[name]["median_wall_ms"]
+                if timed_out:
+                    comparisons.append(
+                        {
+                            "workload": name,
+                            "artifactdiff_median_ms": ad_median,
+                            "diffoscope_median_ms": None,
+                            "diffoscope_exit_code": "timeout",
+                            "speedup_ratio": None,
+                            "timeout_ms": round(args.timeout * 1000.0),
+                        }
+                    )
+                else:
+                    ds_median = round(statistics.median([t["wall_ms"] for t in ds_trials]), 2)
+                    ratio = round(ds_median / ad_median, 2) if ad_median > 0 else None
+                    comparisons.append(
+                        {
+                            "workload": name,
+                            "artifactdiff_median_ms": ad_median,
+                            "diffoscope_median_ms": ds_median,
+                            "diffoscope_exit_code": ds_trials[-1]["exit_code"],
+                            "speedup_ratio": ratio,
+                        }
+                    )
 
         # Cold vs warm persistent cache on 1,000-entry TAR.
         cache_dir = base / "cache"
@@ -199,8 +296,11 @@ def main() -> int:
         "platform": platform.platform(),
         "python": platform.python_version(),
         "binary": binary,
+        "diffoscope": args.diffoscope,
+        "diffoscope_version": diffoscope_version,
         "trials": args.trials,
         "results": results,
+        "comparisons": comparisons,
     }
     if args.json_out:
         Path(args.json_out).write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
@@ -213,6 +313,21 @@ def main() -> int:
             f"| {r['workload']} | {r['median_wall_ms']} | {r['min_wall_ms']} | {r['max_wall_ms']} | "
             f"{r['exit_code']} | {r['complete']} | {r['peak_memory_bytes']} | {r['cache_hits']} |"
         )
+    if comparisons:
+        print(f"\nDiffoscope version: {diffoscope_version}")
+        print("| Workload | ArtifactDiff ms | Diffoscope ms | Ratio (DS/AD) | DS Exit |")
+        print("|---|---:|---:|---:|---:|")
+        for c in comparisons:
+            if c["diffoscope_median_ms"] is None:
+                ds_str = f">{c['timeout_ms']} (timeout)"
+                ratio_str = "n/a"
+            else:
+                ds_str = f"{c['diffoscope_median_ms']:.2f}"
+                ratio_str = f"{c['speedup_ratio']}x" if c["speedup_ratio"] is not None else "n/a"
+            print(
+                f"| {c['workload']} | {c['artifactdiff_median_ms']} | {ds_str} | "
+                f"{ratio_str} | {c['diffoscope_exit_code']} |"
+            )
     return 0
 
 

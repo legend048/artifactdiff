@@ -44,6 +44,30 @@ python benches/run_benchmarks.py --trials 5
 - **Bounded limit handling:** `limit_gzip_1m` terminated cleanly in `26.35 ms` with exit code `3` (`complete = False`) and `peak_mem = 262,144` bytes.
 - **Process RSS not measured:** The table reports ArtifactDiff's internal cooperative `peak_memory_bytes` counter, not full OS process RSS.
 
+## Linux Head-to-Head: ArtifactDiff v0.1.0 vs Diffoscope 314
+
+Measured inside `Ubuntu-24.04` WSL2 on native ext4 (3 trials per workload, 30s per-trial timeout, warm OS page cache, JSON output).
+
+- Platform: `Linux-6.18.58.1-microsoft-standard-WSL2-x86_64-with-glibc2.43`
+- CPU: `AMD Ryzen AI 9 HX 370 w/ Radeon 890M (24 logical processors)`
+- ArtifactDiff: `v0.1.0`, release build (`rustc 1.100.1`, `cargo 1.100.1`)
+- Diffoscope: `diffoscope 314` (`diffoscope-minimal` + `binutils` + `unzip`)
+
+| Workload | ArtifactDiff ms | Diffoscope 314 ms | Speedup (DS/AD) | AD Exit | DS Exit |
+|---|---:|---:|---:|---:|---:|
+| `identical_64m` | 115.97 | 267.00 | 2.30x | 0 | 0 |
+| `changed_64m_early` | 116.77 | >30000 (timeout) | n/a | 1 | timeout |
+| `changed_64m_late` | 115.58 | >30000 (timeout) | n/a | 1 | timeout |
+| `tar_1000_t8` | 65.09 | 8000.30 | 122.92x | 1 | 1 |
+| `zip_1000_t8` | 115.51 | 14640.16 | 126.75x | 1 | 1 |
+| `nested_targz_pruning` | 16.81 | 1522.95 | 90.62x | 1 | 1 |
+
+Semantic disclosure:
+- On differing 64 MiB binary files (`changed_64m_early`, `changed_64m_late`), Diffoscope performs hex-dump diffing, which exceeded the 30s per-trial timeout. ArtifactDiff streams chunks to EOF and emits a bounded `ByteSummary` (BLAKE3 digests, first-diff offset, up to 64 merged byte ranges).
+- On TAR, ZIP, and nested `.tar.gz` workloads, both tools returned exit code `1` with JSON reports. Diffoscope supports a far broader set of formats and external helpers than ArtifactDiff v0.1; these measurements cover only the common subset above.
+- Reproduction command on Linux:
+  `python3 benches/run_benchmarks.py --bin ./target/release/artifactdiff --diffoscope "$(which diffoscope)" --trials 3`
+
 ## Criterion Microbenchmarks
 
 Command:

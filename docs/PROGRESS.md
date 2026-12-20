@@ -47,10 +47,15 @@ Build env: VS 2019 BuildTools (`14.29.30133`) via `vcvars64.bat` and `CARGO_TARG
    - `format_detect_sample` (6 samples): `557.01 ns`
    - `spool_64k_in_memory`: `25.979 µs`
 
-### Checks not executable on this host
-- `cargo fuzz run fuzz_parsers`: `cargo-fuzz` is not installed on this Windows host (the target manifest, source, and seed corpus are ready for nightly Linux CI).
-- Head-to-head Diffoscope baseline comparison: `diffoscope` is not installed on this Windows host; no Diffoscope numbers are reported.
-- Linux-only Unix special-file classification (`fifo`, `socket`, `char_device`, `block_device`) has not been executed on Linux yet.
+### Checks and baselines
+- Head-to-head Diffoscope baseline comparison: **completed in `Ubuntu-24.04` WSL2** against `diffoscope 314` (`diffoscope-minimal` + `binutils` + `unzip`) with `rustc 1.100.1` on native ext4 (3 trials, 30s timeout; exact numbers recorded in `docs/BENCHMARKS.md` and `README.md`):
+  - `identical_64m`: `115.97 ms` vs `267.00 ms` (`2.30x`)
+  - `changed_64m_early` / `changed_64m_late`: `116.77 ms` / `115.58 ms` vs `>30000 ms` (Diffoscope timeout)
+  - `tar_1000_t8`: `65.09 ms` vs `8000.30 ms` (`122.92x`)
+  - `zip_1000_t8`: `115.51 ms` vs `14640.16 ms` (`126.75x`)
+  - `nested_targz_pruning`: `16.81 ms` vs `1522.95 ms` (`90.62x`)
+- `cargo fuzz run fuzz_parsers`: `cargo-fuzz` is not installed yet (the target manifest, source, and seed corpus are ready for nightly Linux CI).
+- Linux-only Unix special-file classification (`fifo`, `socket`, `char_device`, `block_device`) has not been executed in unit tests on Linux yet.
 
 ### v0.1 Definition-of-Done Checklist
 - [x] Raw, text, directory, ZIP, TAR/gzip, basic ELF, and Unix `ar`/`.deb` comparison work end-to-end.
