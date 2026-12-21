@@ -2,6 +2,7 @@
 
 pub mod ar;
 pub mod archive_util;
+pub mod bzip2;
 pub mod directory;
 pub mod elf;
 pub mod gzip;
@@ -17,6 +18,7 @@ use std::sync::Arc;
 use artifactdiff_core::ComparatorRegistry;
 
 pub use ar::ArComparator;
+pub use bzip2::Bzip2Comparator;
 pub use directory::DirectoryComparator;
 pub use elf::{ElfComparator, MachOComparator, PeComparator};
 pub use gzip::GzipComparator;
@@ -35,6 +37,7 @@ pub fn default_registry() -> ComparatorRegistry {
     registry.register(Arc::new(ElfComparator::new()));
     registry.register(Arc::new(PeComparator::new()));
     registry.register(Arc::new(MachOComparator::new()));
+    registry.register(Arc::new(Bzip2Comparator::new()));
     registry.register(Arc::new(GzipComparator::new()));
     registry.register(Arc::new(XzComparator::new()));
     registry.register(Arc::new(ZstdComparator::new()));

@@ -466,3 +466,345 @@ fn malformed_pe_macho_and_dwarf_never_panic() {
         "expected malformed_dwarf diagnostic: {details:?}"
     );
 }
+
+fn build_deb_fixture(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut out = b"!<arch>\n".to_vec();
+    for (name, data) in entries {
+        let mut hdr = format!(
+            "{:<16}{:<12}{:<6}{:<6}{:<8}{:<10}`\n",
+            name,
+            0,
+            0,
+            0,
+            "100644",
+            data.len()
+        );
+        hdr.truncate(60);
+        out.extend_from_slice(hdr.as_bytes());
+        out.extend_from_slice(data);
+        if data.len() % 2 == 1 {
+            out.push(b'\n');
+        }
+    }
+    out
+}
+
+fn collect_paths_with_kind(node: &Value, out: &mut Vec<(String, String)>) {
+    let segs: Vec<String> = node["path"]["segments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| {
+            let bytes: Vec<u8> = s["raw"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_u64().unwrap() as u8)
+                .collect();
+            let base = String::from_utf8_lossy(&bytes).into_owned();
+            let occ = s["occurrence"].as_u64().unwrap_or(0);
+            if occ == 0 {
+                base
+            } else {
+                format!("{base}#{occ}")
+            }
+        })
+        .collect();
+    if !segs.is_empty() {
+        out.push((
+            segs.join("/"),
+            node["kind"].as_str().unwrap_or("").to_string(),
+        ));
+    }
+    if let Some(children) = node["children"].as_array() {
+        for c in children {
+            collect_paths_with_kind(c, out);
+        }
+    }
+}
+
+#[test]
+fn deb_with_data_tar_bz2_recurses_to_leaf() {
+    const TAR_BZ2_LEFT: &[u8] = &[
+        66, 90, 104, 57, 49, 65, 89, 38, 83, 89, 227, 99, 96, 112, 0, 0, 114, 251, 128, 202, 144,
+        0, 64, 64, 3, 119, 128, 0, 32, 102, 198, 158, 64, 8, 8, 32, 0, 84, 52, 167, 168, 0, 209,
+        166, 76, 134, 53, 54, 160, 146, 166, 154, 52, 52, 26, 6, 129, 160, 125, 219, 198, 33, 3,
+        154, 132, 35, 9, 66, 162, 15, 173, 200, 17, 48, 69, 132, 184, 133, 2, 108, 194, 34, 100,
+        13, 189, 69, 145, 24, 51, 19, 15, 156, 209, 90, 151, 251, 100, 147, 234, 174, 149, 93, 248,
+        34, 32, 63, 23, 114, 69, 56, 80, 144, 227, 99, 96, 112,
+    ];
+    const TAR_BZ2_RIGHT: &[u8] = &[
+        66, 90, 104, 57, 49, 65, 89, 38, 83, 89, 98, 61, 218, 123, 0, 0, 114, 123, 128, 202, 144,
+        0, 64, 64, 3, 119, 128, 0, 32, 98, 199, 158, 192, 8, 8, 32, 0, 84, 52, 167, 168, 0, 209,
+        145, 136, 104, 218, 155, 80, 73, 83, 77, 26, 26, 13, 0, 6, 129, 244, 94, 49, 8, 28, 212,
+        33, 23, 117, 10, 8, 62, 151, 32, 68, 129, 227, 8, 239, 9, 132, 217, 4, 104, 100, 13, 175,
+        139, 34, 46, 101, 230, 56, 148, 209, 102, 146, 240, 211, 234, 46, 52, 92, 181, 216, 136,
+        128, 252, 93, 201, 20, 225, 66, 65, 136, 247, 105, 236,
+    ];
+
+    let tmp = TempDir::new().unwrap();
+    let left_deb =
+        build_deb_fixture(&[("debian-binary", b"2.0\n"), ("data.tar.bz2", TAR_BZ2_LEFT)]);
+    let right_deb =
+        build_deb_fixture(&[("debian-binary", b"2.0\n"), ("data.tar.bz2", TAR_BZ2_RIGHT)]);
+    let lp = tmp.path().join("left.deb");
+    let rp = tmp.path().join("right.deb");
+    fs::write(&lp, left_deb).unwrap();
+    fs::write(&rp, right_deb).unwrap();
+
+    let (code, stdout, stderr) =
+        run_cli(&[lp.to_str().unwrap(), rp.to_str().unwrap(), "--json", "-"]);
+    assert_eq!(code, 1, "stderr: {stderr}");
+    let json: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(json["complete"], true);
+
+    let mut nodes = Vec::new();
+    collect_paths_with_kind(&json["root"], &mut nodes);
+    assert!(
+        nodes
+            .iter()
+            .any(|(p, k)| p == "data.tar.bz2/<bzip2-payload>/msg.txt" && k == "content_changed"),
+        "expected nested bzip2 tar leaf diff: {nodes:?}"
+    );
+}
+
+#[test]
+fn malformed_bzip2_exits_3_incomplete() {
+    let tmp = TempDir::new().unwrap();
+    let lp = tmp.path().join("l.bz2");
+    let rp = tmp.path().join("r.bz2");
+    fs::write(&lp, b"BZh9not-valid-bzip2-data-1").unwrap();
+    fs::write(&rp, b"BZh9not-valid-bzip2-data-2").unwrap();
+
+    let (code, stdout, stderr) =
+        run_cli(&[lp.to_str().unwrap(), rp.to_str().unwrap(), "--json", "-"]);
+    assert_eq!(code, 3, "stderr: {stderr}");
+    let json: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(json["complete"], false);
+    assert!(json["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|d| d["code"] == "malformed_bzip2"));
+    assert!(json["root"]["details"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|d| d["type"] == "byte_summary"));
+}
+
+fn build_stored_zip(entries: &[(&str, &[u8])], zip64: bool) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut cd = Vec::new();
+
+    for (name, data) in entries {
+        let lfh_offset = out.len() as u32;
+        let name_bytes = name.as_bytes();
+        let len = data.len() as u32;
+
+        // Local file header (stored, method 0, CRC32 omitted for tests except matching rename test)
+        let mut crc = 0xffff_ffffu32;
+        for &b in *data {
+            crc ^= u32::from(b);
+            for _ in 0..8 {
+                let mask = (crc & 1).wrapping_neg();
+                crc = (crc >> 1) ^ (0xedb8_8320 & mask);
+            }
+        }
+        crc = !crc;
+
+        out.extend_from_slice(&[0x50, 0x4b, 0x03, 0x04]); // LFH sig
+        out.extend_from_slice(&20u16.to_le_bytes()); // version needed
+        out.extend_from_slice(&0u16.to_le_bytes()); // flags
+        out.extend_from_slice(&0u16.to_le_bytes()); // method = Stored
+        out.extend_from_slice(&0u16.to_le_bytes()); // mod time
+        out.extend_from_slice(&0u16.to_le_bytes()); // mod date
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&len.to_le_bytes()); // compressed size
+        out.extend_from_slice(&len.to_le_bytes()); // uncompressed size
+        out.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes()); // extra len
+        out.extend_from_slice(name_bytes);
+        out.extend_from_slice(data);
+
+        // Central directory header
+        cd.extend_from_slice(&[0x50, 0x4b, 0x01, 0x02]); // CD sig
+        cd.extend_from_slice(&0x0314u16.to_le_bytes()); // version made by (Unix)
+        cd.extend_from_slice(&20u16.to_le_bytes()); // version needed
+        cd.extend_from_slice(&0u16.to_le_bytes()); // flags
+        cd.extend_from_slice(&0u16.to_le_bytes()); // method = Stored
+        cd.extend_from_slice(&0u16.to_le_bytes()); // mod time
+        cd.extend_from_slice(&0u16.to_le_bytes()); // mod date
+        cd.extend_from_slice(&crc.to_le_bytes());
+        cd.extend_from_slice(&len.to_le_bytes());
+        cd.extend_from_slice(&len.to_le_bytes());
+        cd.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes()); // extra len
+        cd.extend_from_slice(&0u16.to_le_bytes()); // comment len
+        cd.extend_from_slice(&0u16.to_le_bytes()); // disk start
+        cd.extend_from_slice(&0u16.to_le_bytes()); // int attrs
+        cd.extend_from_slice(&(0o100644u32 << 16).to_le_bytes()); // ext attrs
+        cd.extend_from_slice(&lfh_offset.to_le_bytes());
+        cd.extend_from_slice(name_bytes);
+    }
+
+    let cd_offset = out.len() as u64;
+    let cd_size = cd.len() as u64;
+    let count = entries.len() as u64;
+    out.extend_from_slice(&cd);
+
+    if zip64 {
+        let z64_eocd_offset = out.len() as u64;
+        // ZIP64 EOCD (56 bytes)
+        out.extend_from_slice(&[0x50, 0x4b, 0x06, 0x06]);
+        out.extend_from_slice(&44u64.to_le_bytes()); // size of remaining record
+        out.extend_from_slice(&45u16.to_le_bytes()); // version made by
+        out.extend_from_slice(&45u16.to_le_bytes()); // version needed
+        out.extend_from_slice(&0u32.to_le_bytes()); // disk num
+        out.extend_from_slice(&0u32.to_le_bytes()); // disk with cd
+        out.extend_from_slice(&count.to_le_bytes()); // entries on disk
+        out.extend_from_slice(&count.to_le_bytes()); // total entries
+        out.extend_from_slice(&cd_size.to_le_bytes());
+        out.extend_from_slice(&cd_offset.to_le_bytes());
+
+        // ZIP64 EOCD Locator (20 bytes)
+        out.extend_from_slice(&[0x50, 0x4b, 0x06, 0x07]);
+        out.extend_from_slice(&0u32.to_le_bytes()); // disk with z64 eocd
+        out.extend_from_slice(&z64_eocd_offset.to_le_bytes());
+        out.extend_from_slice(&1u32.to_le_bytes()); // total disks
+
+        // Classic EOCD with sentinel values
+        out.extend_from_slice(&[0x50, 0x4b, 0x05, 0x06]);
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&u16::MAX.to_le_bytes());
+        out.extend_from_slice(&u16::MAX.to_le_bytes());
+        out.extend_from_slice(&u32::MAX.to_le_bytes());
+        out.extend_from_slice(&u32::MAX.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+    } else {
+        out.extend_from_slice(&[0x50, 0x4b, 0x05, 0x06]);
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&(count as u16).to_le_bytes());
+        out.extend_from_slice(&(count as u16).to_le_bytes());
+        out.extend_from_slice(&(cd_size as u32).to_le_bytes());
+        out.extend_from_slice(&(cd_offset as u32).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+    }
+
+    out
+}
+
+fn build_tar_fixture(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for (name, data) in entries {
+        let mut hdr = [0u8; 512];
+        let nb = name.as_bytes();
+        hdr[..nb.len()].copy_from_slice(nb);
+        hdr[100..108].copy_from_slice(b"0000644\0");
+        hdr[124..136].copy_from_slice(format!("{:011o}\0", data.len()).as_bytes());
+        hdr[148..156].fill(b' ');
+        hdr[156] = b'0';
+        hdr[257..263].copy_from_slice(b"ustar\0");
+        hdr[263..265].copy_from_slice(b"00");
+        let sum: u64 = hdr.iter().map(|&b| u64::from(b)).sum();
+        hdr[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+        out.extend_from_slice(&hdr);
+        out.extend_from_slice(data);
+        let pad = (512 - (data.len() % 512)) % 512;
+        out.resize(out.len() + pad, 0);
+    }
+    out.resize(out.len() + 1024, 0);
+    out
+}
+
+#[test]
+fn rename_detection_in_dir_tar_and_zip() {
+    let tmp = TempDir::new().unwrap();
+    let payload = b"exact-same-content-for-rename-detection\n";
+
+    // Directory
+    let dl = tmp.path().join("dir_l");
+    let dr = tmp.path().join("dir_r");
+    fs::create_dir_all(&dl).unwrap();
+    fs::create_dir_all(&dr).unwrap();
+    fs::write(dl.join("old.txt"), payload).unwrap();
+    fs::write(dr.join("new.txt"), payload).unwrap();
+
+    let (code, stdout, stderr) =
+        run_cli(&[dl.to_str().unwrap(), dr.to_str().unwrap(), "--json", "-"]);
+    assert_eq!(code, 1, "stderr: {stderr}");
+    let json: Value = serde_json::from_str(&stdout).unwrap();
+    let mut nodes = Vec::new();
+    collect_paths_with_kind(&json["root"], &mut nodes);
+    assert!(
+        nodes.iter().any(|(p, k)| p == "new.txt" && k == "renamed"),
+        "expected dir rename: {nodes:?}"
+    );
+
+    // TAR
+    let tl = tmp.path().join("left.tar");
+    let tr = tmp.path().join("right.tar");
+    fs::write(&tl, build_tar_fixture(&[("old.txt", payload)])).unwrap();
+    fs::write(&tr, build_tar_fixture(&[("new.txt", payload)])).unwrap();
+
+    let (code, stdout, stderr) =
+        run_cli(&[tl.to_str().unwrap(), tr.to_str().unwrap(), "--json", "-"]);
+    assert_eq!(code, 1, "stderr: {stderr}");
+    let json: Value = serde_json::from_str(&stdout).unwrap();
+    nodes.clear();
+    collect_paths_with_kind(&json["root"], &mut nodes);
+    assert!(
+        nodes.iter().any(|(p, k)| p == "new.txt" && k == "renamed"),
+        "expected tar rename: {nodes:?}"
+    );
+
+    // ZIP
+    let zl = tmp.path().join("left.zip");
+    let zr = tmp.path().join("right.zip");
+    fs::write(&zl, build_stored_zip(&[("old.txt", payload)], false)).unwrap();
+    fs::write(&zr, build_stored_zip(&[("new.txt", payload)], false)).unwrap();
+
+    let (code, stdout, stderr) =
+        run_cli(&[zl.to_str().unwrap(), zr.to_str().unwrap(), "--json", "-"]);
+    assert_eq!(code, 1, "stderr: {stderr}");
+    let json: Value = serde_json::from_str(&stdout).unwrap();
+    nodes.clear();
+    collect_paths_with_kind(&json["root"], &mut nodes);
+    assert!(
+        nodes.iter().any(|(p, k)| p == "new.txt" && k == "renamed"),
+        "expected zip rename: {nodes:?}"
+    );
+}
+
+#[test]
+fn zip64_archive_parses_and_compares_entries() {
+    let tmp = TempDir::new().unwrap();
+    let zl = tmp.path().join("l64.zip");
+    let zr = tmp.path().join("r64.zip");
+    fs::write(
+        &zl,
+        build_stored_zip(&[("a.txt", b"one\n"), ("a.txt", b"two-old\n")], true),
+    )
+    .unwrap();
+    fs::write(
+        &zr,
+        build_stored_zip(&[("a.txt", b"one\n"), ("a.txt", b"two-new\n")], true),
+    )
+    .unwrap();
+
+    let (code, stdout, stderr) =
+        run_cli(&[zl.to_str().unwrap(), zr.to_str().unwrap(), "--json", "-"]);
+    assert_eq!(code, 1, "stderr: {stderr}");
+    let json: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(json["complete"], true);
+    let mut nodes = Vec::new();
+    collect_paths_with_kind(&json["root"], &mut nodes);
+    assert!(
+        nodes
+            .iter()
+            .any(|(p, k)| p == "a.txt#1" && k == "content_changed"),
+        "expected zip64 duplicate entry diff: {nodes:?}"
+    );
+}

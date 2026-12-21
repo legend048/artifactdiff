@@ -176,6 +176,7 @@ fn render_node_html(out: &mut String, node: &DiffNode) {
         DiffKind::Identical => "identical",
         DiffKind::Added => "added",
         DiffKind::Removed => "removed",
+        DiffKind::Renamed => "renamed",
         DiffKind::MetadataChanged => "metadata_changed",
         DiffKind::ContentChanged => "content_changed",
         DiffKind::StructureChanged => "structure_changed",

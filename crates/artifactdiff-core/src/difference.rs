@@ -23,6 +23,7 @@ pub enum DiffKind {
     Identical,
     Added,
     Removed,
+    Renamed,
     MetadataChanged,
     ContentChanged,
     StructureChanged,
@@ -197,6 +198,7 @@ impl DiffNode {
             self.kind,
             DiffKind::Added
                 | DiffKind::Removed
+                | DiffKind::Renamed
                 | DiffKind::MetadataChanged
                 | DiffKind::ContentChanged
                 | DiffKind::StructureChanged

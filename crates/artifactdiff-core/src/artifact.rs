@@ -50,6 +50,7 @@ pub enum Format {
     Zip,
     Tar,
     Gzip,
+    Bzip2,
     Xz,
     Zstd,
     Elf,
@@ -334,6 +335,11 @@ pub fn detect_format_from_sample(sample: &[u8]) -> Format {
         return Format::Gzip;
     }
 
+    // Bzip2 header magic: "BZh" followed by block size digit '1'..='9'.
+    if sample.len() >= 4 && &sample[..3] == b"BZh" && (b'1'..=b'9').contains(&sample[3]) {
+        return Format::Bzip2;
+    }
+
     // XZ stream magic (RFC-less specification): 0xFD '7' 'z' 'X' 'Z' 0x00.
     if sample.len() >= 6 && &sample[..6] == b"\xfd7zXZ\x00" {
         return Format::Xz;
@@ -495,6 +501,10 @@ mod tests {
         assert_eq!(
             detect_format_from_sample(b"\x28\xb5\x2f\xfd\x00\x58"),
             Format::Zstd
+        );
+        assert_eq!(
+            detect_format_from_sample(b"BZh9\x31\x41\x59\x26"),
+            Format::Bzip2
         );
 
         // PE binary: MZ + e_lfanew=0x40 + "PE\0\0".

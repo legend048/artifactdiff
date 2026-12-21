@@ -167,7 +167,7 @@ pub fn finalize_container_kind(node: &DiffNode, has_order_change: bool) -> DiffK
         || node.children.iter().any(|c| {
             matches!(
                 c.kind,
-                DiffKind::Added | DiffKind::Removed | DiffKind::TypeChanged
+                DiffKind::Added | DiffKind::Removed | DiffKind::Renamed | DiffKind::TypeChanged
             )
         });
     if has_struct_change {
@@ -184,6 +184,61 @@ pub fn finalize_container_kind(node: &DiffNode, has_order_change: bool) -> DiffK
         return DiffKind::MetadataChanged;
     }
     DiffKind::Identical
+}
+
+/// Match removed and added entries that share an exact BLAKE3 content digest.
+///
+/// Pairing is deterministic (sorted key order, 1-to-1) and returns:
+/// `(renames, remaining_removed, remaining_added)`.
+pub fn match_exact_renames<K: Clone + Ord>(
+    mut removed: Vec<(K, String)>,
+    mut added: Vec<(K, String)>,
+) -> (Vec<(K, K)>, Vec<K>, Vec<K>) {
+    removed.sort_by(|a, b| a.0.cmp(&b.0));
+    added.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let mut added_by_hash: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    for (idx, (_, hash)) in added.iter().enumerate() {
+        added_by_hash.entry(hash.clone()).or_default().push(idx);
+    }
+    // Reverse indices so pop() yields the earliest key first.
+    for idxs in added_by_hash.values_mut() {
+        idxs.reverse();
+    }
+
+    let mut added_used = vec![false; added.len()];
+    let mut renames = Vec::new();
+    let mut remaining_removed = Vec::new();
+
+    for (old_key, hash) in removed {
+        if let Some(list) = added_by_hash.get_mut(&hash) {
+            if let Some(added_idx) = list.pop() {
+                added_used[added_idx] = true;
+                renames.push((old_key, added[added_idx].0.clone()));
+                continue;
+            }
+        }
+        remaining_removed.push(old_key);
+    }
+
+    let remaining_added = added
+        .into_iter()
+        .enumerate()
+        .filter_map(|(idx, (k, _))| if added_used[idx] { None } else { Some(k) })
+        .collect();
+
+    (renames, remaining_removed, remaining_added)
+}
+
+/// Build a [`DiffNode`] representing an exact-content rename from `old_path` to `new_path`.
+pub fn make_renamed_node(old_path: &ArtifactPath, new_path: ArtifactPath) -> DiffNode {
+    let mut node = DiffNode::new(new_path.clone(), DiffKind::Renamed);
+    node.details.push(DiffDetail::MetadataChange {
+        field: "rename.from".to_string(),
+        left: old_path.display_escaped(),
+        right: new_path.display_escaped(),
+    });
+    node
 }
 
 /// Ensure raw byte differences are never masked as `Identical`.

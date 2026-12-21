@@ -16,8 +16,8 @@ use crate::raw::RawComparator;
 /// Recursive Unix `ar` / Debian `.deb` archive comparator.
 ///
 /// Scans streams sequentially, preserves raw member names, duplicates, and
-/// member order, detects unsupported compression codecs explicitly (`xz`,
-/// `zstd`, `bzip2`), and recurses into supported nested members in parallel.
+/// member order, detects unsupported compression codecs explicitly (`lz4`),
+/// and recurses into supported nested members in parallel.
 #[derive(Debug, Default)]
 pub struct ArComparator {
     raw: RawComparator,
@@ -295,8 +295,8 @@ fn compare_ar_member(
 }
 
 fn detect_unsupported_codec(prefix: &[u8]) -> Option<&'static str> {
-    if prefix.len() >= 3 && &prefix[..3] == b"BZh" {
-        return Some("bzip2");
+    if prefix.len() >= 4 && &prefix[..4] == b"\x04\x22\x4d\x18" {
+        return Some("lz4");
     }
     None
 }

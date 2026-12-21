@@ -220,19 +220,17 @@ fn zip_preserves_duplicates_metadata_and_order() {
     fs::write(&b, right_dup).unwrap();
 
     let out = run_args(&[a.to_str().unwrap(), b.to_str().unwrap(), "--json", "-"]);
-    assert_eq!(out.status.code(), Some(3));
+    assert_eq!(out.status.code(), Some(1));
     let json: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(json["complete"], false);
-    assert!(json["diagnostics"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|d| d["code"] == "duplicate_zip_entries"));
-    assert!(json["root"]["details"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|d| d["type"] == "byte_summary"));
+    assert_eq!(json["complete"], true);
+    let mut dnodes = Vec::new();
+    collect_paths(&json["root"], &mut dnodes);
+    assert!(
+        dnodes
+            .iter()
+            .any(|(p, k)| p == "dup.txt#1" && k == "content_changed"),
+        "expected dup.txt#1 content_changed: {dnodes:?}"
+    );
 
     // Metadata-only change on an identical nested archive skips deeper parsing.
     let malformed_nested = b"PK\x03\x04not-a-valid-zip";

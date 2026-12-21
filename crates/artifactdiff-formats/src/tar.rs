@@ -9,7 +9,8 @@ use tar::{Archive, EntryType};
 
 use crate::archive_util::{
     compare_metadata_field, detect_order_change, ensure_residual_raw_diff, finalize_container_kind,
-    merge_meta_and_content, prefix_subtree, MemberKey, OccurrenceTracker, MAX_ARCHIVE_PATH_BYTES,
+    make_renamed_node, match_exact_renames, merge_meta_and_content, prefix_subtree, MemberKey,
+    OccurrenceTracker, MAX_ARCHIVE_PATH_BYTES,
 };
 use crate::raw::RawComparator;
 
@@ -125,6 +126,10 @@ impl Comparator for TarComparator {
         all_keys.dedup();
 
         let mut matched: Vec<(PathSegment, TarMember, TarMember)> = Vec::new();
+        let mut removed_hashed: Vec<(MemberKey, String)> = Vec::new();
+        let mut removed_other: Vec<MemberKey> = Vec::new();
+        let mut added_hashed: Vec<(MemberKey, String)> = Vec::new();
+        let mut added_other: Vec<MemberKey> = Vec::new();
         for key in all_keys {
             if let Err(exceeded) = ctx.budget.check_deadline() {
                 node.kind = DiffKind::Incomplete;
@@ -133,24 +138,54 @@ impl Comparator for TarComparator {
             }
 
             let seg = PathSegment::new(key.0.clone(), key.1);
-            let entry_path = ArtifactPath {
-                segments: vec![seg.clone()],
-            };
 
             match (left_map.remove(&key), right_map.remove(&key)) {
-                (Some(_), None) => {
-                    node.children
-                        .push(DiffNode::new(entry_path, DiffKind::Removed));
+                (Some(lm), None) => {
+                    if let Some((_, hash)) = lm.data {
+                        removed_hashed.push((key, hash));
+                    } else {
+                        removed_other.push(key);
+                    }
                 }
-                (None, Some(_)) => {
-                    node.children
-                        .push(DiffNode::new(entry_path, DiffKind::Added));
+                (None, Some(rm)) => {
+                    if let Some((_, hash)) = rm.data {
+                        added_hashed.push((key, hash));
+                    } else {
+                        added_other.push(key);
+                    }
                 }
                 (Some(lm), Some(rm)) => {
                     matched.push((seg, lm, rm));
                 }
                 (None, None) => {}
             }
+        }
+
+        let (renames, rem_left, add_left) = match_exact_renames(removed_hashed, added_hashed);
+        for (old_key, new_key) in renames {
+            let old_path = ArtifactPath {
+                segments: vec![PathSegment::new(old_key.0, old_key.1)],
+            };
+            let new_path = ArtifactPath {
+                segments: vec![PathSegment::new(new_key.0, new_key.1)],
+            };
+            node.children.push(make_renamed_node(&old_path, new_path));
+        }
+        for key in removed_other.into_iter().chain(rem_left) {
+            node.children.push(DiffNode::new(
+                ArtifactPath {
+                    segments: vec![PathSegment::new(key.0, key.1)],
+                },
+                DiffKind::Removed,
+            ));
+        }
+        for key in added_other.into_iter().chain(add_left) {
+            node.children.push(DiffNode::new(
+                ArtifactPath {
+                    segments: vec![PathSegment::new(key.0, key.1)],
+                },
+                DiffKind::Added,
+            ));
         }
 
         let results = ctx
