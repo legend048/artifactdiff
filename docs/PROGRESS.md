@@ -1,5 +1,16 @@
 # ArtifactDiff Progress Log
 
+## v0.3.1 — Packaging Metadata, macOS CI, and Automated Releases
+
+**Status:** Pending CI and crates.io publish
+
+### Files created or updated
+- Workspace & crate manifests: `Cargo.toml`, `crates/artifactdiff-{core,formats,report,cli}/Cargo.toml` (bumped to `0.3.1`, added crates.io metadata and descriptions, pinned internal dep versions)
+- CI & release automation: `.github/workflows/ci.yml` (added `macos-latest`), `.github/workflows/release.yml` (new tag-triggered Linux `x86_64`, Windows `x86_64`, macOS `aarch64` build + `SHA256SUMS.txt` + GitHub Release upload)
+- Docs: `README.md` (fixed `zip_1000_t8` to `42.17 ms` / `358.45x`, added `manifest.json` raw-preview note, added `cargo install artifactdiff-cli` + macOS binary + `v0.3.1` links), `AGENTS.md`
+
+---
+
 ## v0.3.0 — Actionable Binary Diffs, Archive Completeness, Filtering, and JSON
 
 **Status:** Complete (released and tagged v0.3.0)

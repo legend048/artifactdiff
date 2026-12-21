@@ -2,22 +2,29 @@
 
 ArtifactDiff is a safe Rust recursive software artifact comparison engine and CLI designed for reproducible-build analysis and supply-chain inspection.
 
-## Status: v0.3.0 Complete
+## Status: v0.3.1 Complete
 
 What is new in `v0.3.0`:
 - **Actionable binary diffs:** bounded hex/ASCII `ByteDiffPreview` snippets on differing binary runs (rendered in terminal, JSON, and script-free HTML), pure-Rust DWARF compilation-unit metadata diffing (`gimli`: `DW_AT_name`, `DW_AT_comp_dir`, `DW_AT_producer`), and structural PE (`PE32`/`PE64`) and Mach-O (`MachO32`/`MachO64`) comparison via `object`.
-- **Archive completeness & exact renames:** pure-Rust `bzip2` (`bzip2-rs`) support so `.deb` `data.tar.bz2` recurses cleanly, exact-BLAKE3 rename detection (`DiffKind::Renamed`) across directories/TAR/ZIP, and a direct pure-Rust ZIP/ZIP64 Central Directory reader that compares duplicate member names (`name#occurrence`) independently (`zip_1000_t8` dropped to **`35.71 ms`**, **407.22x** faster than Diffoscope 314).
+- **Archive completeness & exact renames:** pure-Rust `bzip2` (`bzip2-rs`) support so `.deb` `data.tar.bz2` recurses cleanly, exact-BLAKE3 rename detection (`DiffKind::Renamed`) across directories/TAR/ZIP, and a direct pure-Rust ZIP/ZIP64 Central Directory reader that compares duplicate member names (`name#occurrence`) independently (`zip_1000_t8` dropped to **`42.17 ms`**, **358.45x** faster than Diffoscope 314).
 - **Noise control & structured JSON:** repeatable `--exclude <GLOB>` and `--ignore-metadata` flags wired into persistent cache keys, plus automatic JSON-pointer structural diffing (`json.value`) that ignores key order/whitespace while retaining residual `ByteSummary`.
 - **Expanded verification:** `98` Windows / `99` Linux tests passing (including Unix FIFO non-blocking classification) and `120,263` `cargo-fuzz` executions (`61s`) with **0 crashes**.
 
 ## Installation
 
+### Cargo (crates.io)
+
+```bash
+cargo install artifactdiff-cli
+```
+
 ### Prebuilt Binaries
 
-Download archives and `SHA256SUMS.txt` from the [v0.3.0 GitHub Release](https://github.com/legend048/artifactdiff/releases/tag/v0.3.0):
+Download archives and `SHA256SUMS.txt` from the [v0.3.1 GitHub Release](https://github.com/legend048/artifactdiff/releases/tag/v0.3.1):
 
-- **Linux (`x86_64`):** `artifactdiff-v0.3.0-x86_64-unknown-linux-gnu.tar.gz`
-- **Windows (`x86_64`):** `artifactdiff-v0.3.0-x86_64-pc-windows-msvc.zip`
+- **Linux (`x86_64`):** `artifactdiff-v0.3.1-x86_64-unknown-linux-gnu.tar.gz`
+- **macOS (`aarch64`):** `artifactdiff-v0.3.1-aarch64-apple-darwin.tar.gz`
+- **Windows (`x86_64`):** `artifactdiff-v0.3.1-x86_64-pc-windows-msvc.zip`
 
 Verify checksums:
 
@@ -28,7 +35,7 @@ sha256sum -c SHA256SUMS.txt
 ### Build from Source
 
 ```bash
-cargo install --git https://github.com/legend048/artifactdiff --tag v0.3.0 artifactdiff-cli
+cargo install --git https://github.com/legend048/artifactdiff --tag v0.3.1 artifactdiff-cli
 ```
 
 Or clone and build a release binary:
@@ -73,6 +80,8 @@ Right:  build-b (directory)
 ```
 
 Exit code: `1` (complete and different).
+
+Note: `manifest.json` intentionally retains raw `preview` lines above `structural [json.value]` so differing raw bytes are never hidden.
 
 ## Benchmark Highlights
 

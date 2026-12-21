@@ -3,6 +3,12 @@ name = "artifactdiff-cli"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description = "Safe Rust recursive software artifact comparison CLI for reproducible builds and supply-chain inspection."
 
 [[bin]]
 name = "artifactdiff"

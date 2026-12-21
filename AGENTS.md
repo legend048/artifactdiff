@@ -5,9 +5,9 @@ GitHub: `https://github.com/legend048/artifactdiff` (public, branch `main`).
 
 ## Current State
 
-- **Version:** `0.3.0` (released and tagged `v0.3.0` on `main`).
+- **Version:** `0.3.1` (crates.io metadata, macOS CI, automated release workflow).
 - **Completed:** M1 (foundation), M2 (dir/ZIP/TAR/gzip + bounded spooler), M3 (Rayon scheduler + per-run dedup), M4 (ELF + Unix `ar`/`.deb`), M5 (persistent cache + script-free HTML), M6 (`proptest`, `cargo-fuzz`, benchmarks, docs, CI), `v0.2.0` (`redb` cache, `xz`/`zstd`, parallel ZIP, OS peak RSS), and `v0.3.0` (`ByteDiffPreview`, `gimli` DWARF metadata, PE/Mach-O, pure-Rust `bzip2`, exact-hash `DiffKind::Renamed`, pure-Rust ZIP/ZIP64 CD reader with duplicate names, `--exclude`/`--ignore-metadata`, structured `JsonComparator`, Unix FIFO test).
-- **Checks passing on `v0.3.0`:** `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` (`98` Windows / `99` Linux incl. FIFO), `cargo build --release -p artifactdiff-cli`, Linux `diffoscope 314` benchmark (`zip_1000_t8`: `35.71 ms`, `407.22x`), and `cargo +nightly fuzz run fuzz_parsers -- -max_total_time=60` (`120,263` runs, `0` crashes).
+- **Checks passing on `v0.3.0`:** `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` (`98` Windows / `99` Linux incl. FIFO), `cargo build --release -p artifactdiff-cli`, Linux `diffoscope 314` benchmark (`zip_1000_t8`: `42.17 ms`, `358.45x`), and `cargo +nightly fuzz run fuzz_parsers -- -max_total_time=60` (`120,263` runs, `0` crashes).
 
 ## Architecture & Dependency Direction
 

@@ -3,6 +3,12 @@ name = "artifactdiff-formats"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description = "Pure-Rust recursive archive, compression, text, JSON, and binary comparators for ArtifactDiff."
 
 [lints]
 workspace = true

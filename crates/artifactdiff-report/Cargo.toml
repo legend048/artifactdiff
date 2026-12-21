@@ -3,6 +3,12 @@ name = "artifactdiff-report"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description = "Deterministic terminal, versioned JSON, and script-free HTML report renderers for ArtifactDiff."
 
 [lints]
 workspace = true
