@@ -115,16 +115,28 @@ proptest! {
 
     #[test]
     fn malformed_magic_prefixed_inputs_never_panic(
-        prefix_idx in 0usize..5,
+        prefix_idx in 0usize..12,
         tail_a in prop::collection::vec(any::<u8>(), 0..256),
         tail_b in prop::collection::vec(any::<u8>(), 0..256),
     ) {
-        let prefixes: [&[u8]; 5] = [
+        let mut pe_prefix = vec![0u8; 68];
+        pe_prefix[0..2].copy_from_slice(b"MZ");
+        pe_prefix[60..64].copy_from_slice(&64u32.to_le_bytes());
+        pe_prefix[64..68].copy_from_slice(b"PE\0\0");
+
+        let prefixes: [&[u8]; 12] = [
             b"\x7fELF",
             b"PK\x03\x04",
             b"\x1f\x8b\x08",
             b"!<arch>\n",
             b"ustar\0",
+            b"BZh9",
+            b"\xfd7zXZ\x00",
+            b"\x28\xb5\x2f\xfd",
+            b"\xcf\xfa\xed\xfe",
+            pe_prefix.as_slice(),
+            b"{\"k\":",
+            b"[1,2,",
         ];
         let mut a = prefixes[prefix_idx].to_vec();
         let mut b = prefixes[prefix_idx].to_vec();

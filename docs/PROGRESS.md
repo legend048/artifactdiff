@@ -1,5 +1,36 @@
 # ArtifactDiff Progress Log
 
+## v0.3.0 — Actionable Binary Diffs, Archive Completeness, Filtering, and JSON
+
+**Status:** Complete (released and tagged v0.3.0)
+
+### Milestones & files created or updated
+- **M3.1 (`0cac466`):** `Cargo.toml` (bumped to `0.3.0`, added `gimli = "0.31"`, enabled `pe`/`macho` on `object`), `ByteDiffPreview` in `artifactdiff-core`/`raw.rs`/`terminal.rs`/`html.rs`, `CACHE_SCHEMA_VERSION = 2`, `Format::{Pe, MachO}`, `PeComparator`, `MachOComparator`, bounded `gimli` DWARF unit metadata diffing in `elf.rs`, `cli_v03.rs`.
+- **M3.2 (`30fad92`):** pure-Rust `bzip2-rs = "0.1"` (`src/bzip2.rs`, `Format::Bzip2`, `ar.rs` now flags `lz4`), exact-hash `DiffKind::Renamed` detection across `directory.rs`/`tar.rs`/`zip.rs`, pure-Rust ZIP + ZIP64 Central Directory reader supporting duplicate member names (`name#occurrence`), updated `cli_m2.rs` and `cli_m4.rs`.
+- **M3.3 (`a27a302`):** `glob_matches` in `path.rs`, `--exclude <GLOB>` and `--ignore-metadata` in `CompareOptions`/`CompareContext`/`semantic_options_digest`/`main.rs`, wired into `directory.rs`/`tar.rs`/`zip.rs`/`ar.rs`, structured `JsonComparator` (`src/json.rs`) dispatched from `text.rs`.
+- **M3.4:** `#[cfg(unix)] unix_fifo_classified_without_opening_stream` in `cli_v03.rs`, expanded `proptests.rs` to 12 magic prefixes, new fuzz seeds (`seed_json`, `seed_bzip2`, `seed_macho`, `seed_pe`), updated docs.
+
+### Verification results
+1. Windows (`rustc 1.99.0`, VS 2019 BuildTools `14.29.30133`):
+   - `cargo fmt --all -- --check`: passed (exit 0).
+   - `cargo clippy --workspace --all-targets -- -D warnings`: passed (exit 0, zero warnings).
+   - `cargo test --workspace`: passed (**98 passed, 0 failed**).
+   - `cargo build --release -p artifactdiff-cli`: passed (`23.42s`).
+2. Linux WSL2 (`Ubuntu-24.04`, native ext4, `rustc 1.100.1`):
+   - `cargo test --workspace`: passed (**99 passed, 0 failed**, including `unix_fifo_classified_without_opening_stream`).
+3. Fuzz run (`Ubuntu-24.04` WSL2, `rustc 1.103.0-nightly`, `cargo-fuzz 0.13.2`):
+   - `cargo +nightly fuzz run fuzz_parsers -- -max_total_time=60`: **120,263 runs in 61s**, `cov: 5190`, `ft: 10742`, `corp: 803/89Kb`, **0 crashes, 0 panics, 0 invariant violations**.
+4. Linux WSL2 Benchmarks vs `diffoscope 314` (3 trials, 30s timeout, OS peak RSS via `os.wait4`):
+   - `identical_64m`: `84.84 ms` vs `284.95 ms` (**3.36x**), RSS `24.77` vs `28.81 MiB`.
+   - `changed_64m_early`: `77.49 ms` vs `>30,000 ms` timeout, RSS `24.77` vs `1,587.09 MiB`.
+   - `changed_64m_late`: `87.02 ms` vs `>30,000 ms` timeout, RSS `24.77` vs `1,590.11 MiB`.
+   - `tar_1000_t8`: `66.64 ms` vs `8,663.65 ms` (**130.01x**), RSS `27.21` vs `59.51 MiB`.
+   - `zip_1000_t8`: **`35.71 ms`** vs `14,541.65 ms` (**407.22x**), RSS `27.21` vs `79.84 MiB`.
+   - `nested_targz_pruning`: `13.86 ms` vs `1,604.27 ms` (**115.75x**), RSS `27.21` vs `54.61 MiB`.
+   - `cache_tar_1000_cold`: `109.25 ms`; `cache_tar_1000_warm`: `31.57 ms` (`cache_hits = 1`, `peak_mem = 0`).
+
+---
+
 ## v0.2.0 — Performance, Modern Codecs, and Fuzz Verification
 
 **Status:** Complete (released and tagged v0.2.0)

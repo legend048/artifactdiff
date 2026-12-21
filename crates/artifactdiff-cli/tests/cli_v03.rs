@@ -1052,3 +1052,57 @@ fn json_structural_diff_ignores_key_order_and_preserves_residual_raw() {
         .iter()
         .any(|d| d["type"] == "text_hunk"));
 }
+
+#[cfg(unix)]
+#[test]
+fn unix_fifo_classified_without_opening_stream() {
+    let tmp = TempDir::new().unwrap();
+    let fifo_a = tmp.path().join("fifo_a");
+    let fifo_b = tmp.path().join("fifo_b");
+    let reg = tmp.path().join("reg.txt");
+
+    assert!(Command::new("mkfifo")
+        .arg(&fifo_a)
+        .status()
+        .unwrap()
+        .success());
+    assert!(Command::new("mkfifo")
+        .arg(&fifo_b)
+        .status()
+        .unwrap()
+        .success());
+    fs::write(&reg, b"hello\n").unwrap();
+
+    // FIFO vs regular file: exit 1, type_changed (fifo -> regular), never blocks.
+    let (code, stdout, stderr) = run_cli(&[
+        fifo_a.to_str().unwrap(),
+        reg.to_str().unwrap(),
+        "--json",
+        "-",
+    ]);
+    assert_eq!(code, 1, "stderr: {stderr}");
+    let json: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(json["complete"], true);
+    assert_eq!(json["root"]["kind"], "type_changed");
+    assert!(json["root"]["details"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|d| d["type"] == "type_change" && d["left"] == "fifo" && d["right"] == "regular"));
+
+    // FIFO vs FIFO: exit 3 (incomplete) with special_file_not_opened, never blocks.
+    let (code, stdout, stderr) = run_cli(&[
+        fifo_a.to_str().unwrap(),
+        fifo_b.to_str().unwrap(),
+        "--json",
+        "-",
+    ]);
+    assert_eq!(code, 3, "stderr: {stderr}");
+    let json: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(json["complete"], false);
+    assert!(json["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|d| d["code"] == "special_file_not_opened"));
+}
