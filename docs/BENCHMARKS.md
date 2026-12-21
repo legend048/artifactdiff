@@ -45,6 +45,34 @@ Semantic disclosure:
 - Replacing `zip::ZipArchive` with a direct pure-Rust Central Directory + ZIP64 reader dropped `zip_1000_t8` on Linux from `115.51 ms` (v0.1.0) and `55.56 ms` (v0.2.0) to **`35.71 ms`** (v0.3.0, **407.22x** vs Diffoscope 314).
 - Diffoscope supports a far broader set of formats and external helpers than ArtifactDiff v0.3; these measurements cover only the common subset above.
 
+## v0.3.0 Windows End-to-End Suite & Cache Comparison
+
+Measured on `Windows-10-10.0.26300-SP0`, `rustc 1.99.0` release build (`3` trials per workload; OS peak RSS is POSIX-only so marked `n/a` on Windows):
+
+| Workload | Median ms | Min ms | Max ms | Exit | Complete | Managed Mem (B) | Cache Hits |
+|---|---:|---:|---:|---:|---|---:|---:|
+| `identical_64m` | 145.09 | 136.90 | 492.19 | 0 | True | 131072 | 0 |
+| `changed_64m_early` | 139.91 | 120.94 | 153.99 | 1 | True | 131072 | 0 |
+| `changed_64m_late` | 115.89 | 113.17 | 141.26 | 1 | True | 131072 | 0 |
+| `tar_1000_t1` | 145.38 | 106.52 | 166.40 | 1 | True | 2130308 | 0 |
+| `tar_1000_t2` | 117.58 | 112.38 | 118.35 | 1 | True | 2130308 | 0 |
+| `tar_1000_t4` | 113.43 | 110.39 | 123.71 | 1 | True | 2128408 | 0 |
+| `tar_1000_t8` | 132.95 | 122.02 | 139.34 | 1 | True | 2128400 | 0 |
+| `zip_1000_t1` | 436.08 | 413.44 | 472.60 | 1 | True | 131072 | 0 |
+| `zip_1000_t4` | 232.09 | 230.00 | 266.72 | 1 | True | 131072 | 0 |
+| `zip_1000_t8` | 316.01 | 233.30 | 317.30 | 1 | True | 131072 | 0 |
+| `nested_targz_pruning` | 80.81 | 69.59 | 132.00 | 1 | True | 498014 | 0 |
+| `limit_gzip_1m` | 28.73 | 27.46 | 53.00 | 3 | False | 262144 | 0 |
+| `cache_tar_1000_cold` (1 trial) | 182.27 | 182.27 | 182.27 | 1 | True | 2128400 | 0 |
+| `cache_tar_1000_warm` | 59.94 | 54.72 | 64.94 | 1 | True | 0 | 1 |
+
+Windows persistent cache progression (`tar_1000`):
+
+| Workload | v0.1.0 (sharded JSON) | v0.2.0 (batched `redb`) | v0.3.0 (batched `redb` schema v2) |
+|---|---:|---:|---:|
+| `cache_tar_1000_cold` (1 trial) | 1,180.99 ms | 133.96 ms | 182.27 ms |
+| `cache_tar_1000_warm` | 31.99 ms | 36.00 ms | 59.94 ms |
+
 ## v0.2.0 Linux Head-to-Head: ArtifactDiff vs Diffoscope 314 (with OS Peak RSS)
 
 Measured inside `Ubuntu-24.04` WSL2 on native ext4 (3 trials per workload, 30s per-trial timeout, JSON output, OS peak RSS captured per process via `os.wait4` `ru_maxrss`).
@@ -98,7 +126,7 @@ Measured on `Windows-10-10.0.26300-SP0`, `rustc 1.99.0` release build (`3` trial
 | `cache_tar_1000_cold` (1 trial) | 1,180.99 ms | 133.96 ms | **8.8x faster** |
 | `cache_tar_1000_warm` | 31.99 ms | 36.00 ms | ~parity (`cache_hits=1`, `peak_mem=0`) |
 
-## Criterion Microbenchmarks (v0.1.0 baseline)
+## Criterion Microbenchmarks (v0.3.0)
 
 Command:
 
@@ -110,14 +138,14 @@ Measured with `criterion 0.5.1` (100 samples, optimized bench profile, Windows h
 
 | Benchmark | Lower | Estimate | Upper |
 |---|---:|---:|---:|
-| `raw_identical_1m` | 1.4579 ms | 1.4787 ms | 1.5000 ms |
-| `raw_diff_1m_early` | 1.4723 ms | 1.4860 ms | 1.4981 ms |
-| `raw_diff_1m_late` | 1.4815 ms | 1.5079 ms | 1.5355 ms |
-| `text_diff_500_lines` | 193.26 µs | 195.67 µs | 198.31 µs |
-| `format_detect_sample` (6 samples) | 543.24 ns | 557.01 ns | 570.69 ns |
-| `spool_64k_in_memory` | 25.740 µs | 25.979 µs | 26.233 µs |
+| `raw_identical_1m` | 1.6908 ms | 1.7202 ms | 1.7510 ms |
+| `raw_diff_1m_early` | 1.7655 ms | 1.8104 ms | 1.8586 ms |
+| `raw_diff_1m_late` | 1.8349 ms | 1.8676 ms | 1.9019 ms |
+| `text_diff_500_lines` | 268.10 µs | 276.22 µs | 284.13 µs |
+| `format_detect_sample` (6 samples) | 599.43 ns | 616.29 ns | 633.57 ns |
+| `spool_64k_in_memory` | 32.786 µs | 33.661 µs | 34.526 µs |
 
-Note: `raw_identical_1m`, `raw_diff_1m_early`, and `raw_diff_1m_late` have nearly identical times because `RawComparator` always streams both inputs to EOF to compute full BLAKE3 digests even when a difference is found early.
+Note: `raw_identical_1m`, `raw_diff_1m_early`, and `raw_diff_1m_late` have similar times because `RawComparator` always streams both inputs to EOF to compute full BLAKE3 digests even when a difference is found early. Criterion reported +13% to +31% relative to the prior v0.1.0 baseline on this Windows host (new `ByteDiffPreview` capture and PE/Mach-O/bzip2 format probes add a small amount of work, alongside normal host variance).
 
 ## Reproduction
 

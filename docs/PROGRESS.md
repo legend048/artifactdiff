@@ -28,6 +28,14 @@
    - `zip_1000_t8`: **`35.71 ms`** vs `14,541.65 ms` (**407.22x**), RSS `27.21` vs `79.84 MiB`.
    - `nested_targz_pruning`: `13.86 ms` vs `1,604.27 ms` (**115.75x**), RSS `27.21` vs `54.61 MiB`.
    - `cache_tar_1000_cold`: `109.25 ms`; `cache_tar_1000_warm`: `31.57 ms` (`cache_hits = 1`, `peak_mem = 0`).
+5. Windows `v0.3.0` end-to-end & Criterion microbenchmarks (`Windows-10-10.0.26300-SP0`, `rustc 1.99.0`, `3` trials / `100` Criterion samples):
+   - `identical_64m`: `145.09 ms`, `changed_64m_early`: `139.91 ms`, `changed_64m_late`: `115.89 ms`.
+   - `tar_1000_t1`/`t2`/`t4`/`t8`: `145.38` / `117.58` / `113.43` / `132.95 ms`.
+   - `zip_1000_t1`/`t4`/`t8`: `436.08` / `232.09` / `316.01 ms`.
+   - `nested_targz_pruning`: `80.81 ms`; `limit_gzip_1m`: `28.73 ms` (exit `3`).
+   - `cache_tar_1000_cold`: `182.27 ms`; `cache_tar_1000_warm`: `59.94 ms` (`cache_hits = 1`, `peak_mem = 0`).
+   - Criterion (`artifactdiff-formats`): `raw_identical_1m` `1.7202 ms`, `raw_diff_1m_early` `1.8104 ms`, `raw_diff_1m_late` `1.8676 ms`, `text_diff_500_lines` `276.22 µs`, `format_detect_sample` `616.29 ns`, `spool_64k_in_memory` `33.661 µs`.
+6. Release & docs: added `Installation` and captured `Example Output` sections to `README.md`, and attached `x86_64` Windows `.zip`, Linux `.tar.gz`, and `SHA256SUMS.txt` assets to GitHub Release `v0.3.0`.
 
 ---
 
