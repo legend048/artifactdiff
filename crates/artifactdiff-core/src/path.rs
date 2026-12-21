@@ -165,6 +165,69 @@ fn push_escaped_str(out: &mut String, s: &str) {
     }
 }
 
+/// Match a logical relative path against a simple glob pattern.
+///
+/// Supports `*` (any chars except `/`), `**` (any chars including `/`),
+/// and `?` (any single char except `/`). Backslashes are normalized to `/`.
+/// If `pattern` contains no `/`, it matches either the full path or the
+/// final path component (so `*.log` matches both `a.log` and `sub/a.log`).
+pub fn glob_matches(pattern: &str, path: &str) -> bool {
+    let pat = pattern.replace('\\', "/");
+    let p = path.replace('\\', "/");
+    if glob_match_chars(&pat, &p) {
+        return true;
+    }
+    if !pat.contains('/') {
+        if let Some(base) = p.rsplit('/').next() {
+            return glob_match_chars(&pat, base);
+        }
+    }
+    false
+}
+
+fn glob_match_chars(pattern: &str, text: &str) -> bool {
+    let pat: Vec<char> = pattern.chars().collect();
+    let txt: Vec<char> = text.chars().collect();
+    let m = pat.len();
+    let n = txt.len();
+    let mut dp = vec![vec![false; n + 1]; m + 1];
+    dp[0][0] = true;
+
+    let mut i = 0;
+    while i < m {
+        if pat[i] == '*' {
+            if i + 1 < m && pat[i + 1] == '*' {
+                dp[i + 2][0] = dp[i][0];
+                i += 2;
+                continue;
+            }
+            dp[i + 1][0] = dp[i][0];
+        }
+        i += 1;
+    }
+
+    let mut pi = 0;
+    while pi < m {
+        if pat[pi] == '*' && pi + 1 < m && pat[pi + 1] == '*' {
+            for ti in 0..=n {
+                dp[pi + 2][ti] = dp[pi][ti] || (ti > 0 && dp[pi + 2][ti - 1]);
+            }
+            pi += 2;
+            continue;
+        }
+        for ti in 1..=n {
+            dp[pi + 1][ti] = match pat[pi] {
+                '*' => dp[pi][ti] || (txt[ti - 1] != '/' && dp[pi + 1][ti - 1]),
+                '?' => txt[ti - 1] != '/' && dp[pi][ti - 1],
+                c => c == txt[ti - 1] && dp[pi][ti - 1],
+            };
+        }
+        pi += 1;
+    }
+
+    dp[m][n]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -196,5 +259,18 @@ mod tests {
             .join_segment(PathSegment::new(b"dir".to_vec(), 0))
             .join_segment(PathSegment::new(b"file".to_vec(), 2));
         assert_eq!(p.display_escaped(), "dir/file#2");
+    }
+
+    #[test]
+    fn glob_matches_patterns() {
+        assert!(glob_matches("*.log", "debug.log"));
+        assert!(glob_matches("*.log", "sub/debug.log"));
+        assert!(!glob_matches("*.log", "sub/debug.txt"));
+        assert!(glob_matches("sub/*.txt", "sub/a.txt"));
+        assert!(!glob_matches("sub/*.txt", "sub/deep/a.txt"));
+        assert!(glob_matches("build/**", "build/a/b/c.o"));
+        assert!(glob_matches("file?.txt", "file1.txt"));
+        assert!(!glob_matches("file?.txt", "file12.txt"));
+        assert!(glob_matches("sub/*.log", "sub\\error.log"));
     }
 }

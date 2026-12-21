@@ -46,6 +46,12 @@ struct Cli {
     /// Disable format-specific parsing and compare raw bytes only.
     #[arg(long)]
     shallow: bool,
+    /// Exclude matching relative paths or member names (repeatable glob: *.log, build/**).
+    #[arg(long = "exclude", value_name = "GLOB")]
+    exclude: Vec<String>,
+    /// Ignore archive metadata differences (mtime, mode, uid/gid, member order).
+    #[arg(long)]
+    ignore_metadata: bool,
     /// Number of worker threads for parallel comparison (default: available parallelism).
     #[arg(long, value_name = "N", value_parser = parse_positive_threads)]
     threads: Option<usize>,
@@ -141,6 +147,8 @@ fn run(cli: Cli) -> Result<ComparisonStatus> {
         budget,
         include_stats: cli.stats,
         persistent_cache,
+        exclude_globs: cli.exclude,
+        ignore_metadata: cli.ignore_metadata,
         ..CompareOptions::default()
     };
     if let Some(threads) = cli.threads {

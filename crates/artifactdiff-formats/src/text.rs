@@ -183,6 +183,11 @@ impl Comparator for TextComparator {
         }
 
         let summary = summarize_bytes(&left_bytes, &right_bytes);
+        if let Some(json_node) =
+            crate::json::try_compare_json_str(left_str, right_str, summary.clone(), ctx)?
+        {
+            return Ok(json_node);
+        }
         let mut node = DiffNode::new(ArtifactPath::root(), DiffKind::ContentChanged);
 
         let summary_cost = estimate_detail_bytes(&summary);

@@ -808,3 +808,247 @@ fn zip64_archive_parses_and_compares_entries() {
         "expected zip64 duplicate entry diff: {nodes:?}"
     );
 }
+
+fn build_tar_with_meta(entries: &[(&str, &[u8], u32, u64)]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for &(name, data, mode, mtime) in entries {
+        let mut hdr = [0u8; 512];
+        let nb = name.as_bytes();
+        hdr[..nb.len()].copy_from_slice(nb);
+        hdr[100..108].copy_from_slice(format!("{mode:07o}\0").as_bytes());
+        hdr[124..136].copy_from_slice(format!("{:011o}\0", data.len()).as_bytes());
+        hdr[136..148].copy_from_slice(format!("{mtime:011o}\0").as_bytes());
+        hdr[148..156].fill(b' ');
+        hdr[156] = b'0';
+        hdr[257..263].copy_from_slice(b"ustar\0");
+        hdr[263..265].copy_from_slice(b"00");
+        let sum: u64 = hdr.iter().map(|&b| u64::from(b)).sum();
+        hdr[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+        out.extend_from_slice(&hdr);
+        out.extend_from_slice(data);
+        let pad = (512 - (data.len() % 512)) % 512;
+        out.resize(out.len() + pad, 0);
+    }
+    out.resize(out.len() + 1024, 0);
+    out
+}
+
+#[test]
+fn exclude_glob_filters_dir_tar_and_zip_entries() {
+    let tmp = TempDir::new().unwrap();
+
+    // Directory with nested ignored *.log file.
+    let dl = tmp.path().join("ex_dl");
+    let dr = tmp.path().join("ex_dr");
+    fs::create_dir_all(dl.join("sub")).unwrap();
+    fs::create_dir_all(dr.join("sub")).unwrap();
+    fs::write(dl.join("keep.txt"), b"same\n").unwrap();
+    fs::write(dr.join("keep.txt"), b"same\n").unwrap();
+    fs::write(dl.join("sub/debug.log"), b"old log\n").unwrap();
+    fs::write(dr.join("sub/debug.log"), b"new log\n").unwrap();
+
+    let (code, stdout, stderr) = run_cli(&[
+        dl.to_str().unwrap(),
+        dr.to_str().unwrap(),
+        "--exclude",
+        "*.log",
+        "--json",
+        "-",
+    ]);
+    assert_eq!(code, 0, "stderr: {stderr}, stdout: {stdout}");
+    let json: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(json["status"], "identical");
+
+    // TAR archive with excluded *.log member and identical keep.txt.
+    let tl = tmp.path().join("ex_l.tar");
+    let tr = tmp.path().join("ex_r.tar");
+    fs::write(
+        &tl,
+        build_tar_fixture(&[("keep.txt", b"same\n"), ("sub/debug.log", b"old\n")]),
+    )
+    .unwrap();
+    fs::write(
+        &tr,
+        build_tar_fixture(&[("keep.txt", b"same\n"), ("sub/debug.log", b"new\n")]),
+    )
+    .unwrap();
+
+    let (code, stdout, stderr) = run_cli(&[
+        tl.to_str().unwrap(),
+        tr.to_str().unwrap(),
+        "--exclude",
+        "*.log",
+        "--json",
+        "-",
+    ]);
+    assert_eq!(code, 1, "stderr: {stderr}"); // residual raw difference preserved!
+    let json: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(json["root"]["children"].as_array().unwrap().len(), 0);
+    assert!(json["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|d| d["code"] == "residual_raw_difference"));
+
+    // ZIP archive with excluded *.log member.
+    let zl = tmp.path().join("ex_l.zip");
+    let zr = tmp.path().join("ex_r.zip");
+    fs::write(
+        &zl,
+        build_stored_zip(
+            &[("keep.txt", b"same\n"), ("sub/debug.log", b"old\n")],
+            false,
+        ),
+    )
+    .unwrap();
+    fs::write(
+        &zr,
+        build_stored_zip(
+            &[("keep.txt", b"same\n"), ("sub/debug.log", b"new\n")],
+            false,
+        ),
+    )
+    .unwrap();
+
+    let (code, stdout, stderr) = run_cli(&[
+        zl.to_str().unwrap(),
+        zr.to_str().unwrap(),
+        "--exclude",
+        "*.log",
+        "--json",
+        "-",
+    ]);
+    assert_eq!(code, 1, "stderr: {stderr}");
+    let json: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(json["root"]["children"].as_array().unwrap().len(), 0);
+    assert!(json["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|d| d["code"] == "residual_raw_difference"));
+}
+
+#[test]
+fn ignore_metadata_suppresses_archive_metadata_noise() {
+    let tmp = TempDir::new().unwrap();
+    let tl = tmp.path().join("meta_l.tar");
+    let tr = tmp.path().join("meta_r.tar");
+    let cache_dir = tmp.path().join("cache");
+
+    // Reordered + different mode and mtime, identical content.
+    fs::write(
+        &tl,
+        build_tar_with_meta(&[
+            ("a.txt", b"alpha\n", 0o644, 1000),
+            ("b.txt", b"beta\n", 0o644, 1000),
+        ]),
+    )
+    .unwrap();
+    fs::write(
+        &tr,
+        build_tar_with_meta(&[
+            ("b.txt", b"beta\n", 0o755, 2000),
+            ("a.txt", b"alpha\n", 0o755, 2000),
+        ]),
+    )
+    .unwrap();
+
+    // Without --ignore-metadata: reports tar.member_order and child metadata changes.
+    let (code, stdout, stderr) = run_cli(&[
+        tl.to_str().unwrap(),
+        tr.to_str().unwrap(),
+        "--cache-dir",
+        cache_dir.to_str().unwrap(),
+        "--json",
+        "-",
+    ]);
+    assert_eq!(code, 1, "stderr: {stderr}");
+    let j1: Value = serde_json::from_str(&stdout).unwrap();
+    assert!(j1["root"]["details"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|d| d["field"] == "tar.member_order"));
+    assert!(!j1["root"]["children"].as_array().unwrap().is_empty());
+
+    // With --ignore-metadata: must miss cache and suppress metadata/order changes, keeping residual_raw_difference.
+    let (code, stdout, stderr) = run_cli(&[
+        tl.to_str().unwrap(),
+        tr.to_str().unwrap(),
+        "--cache-dir",
+        cache_dir.to_str().unwrap(),
+        "--ignore-metadata",
+        "--stats",
+        "--json",
+        "-",
+    ]);
+    assert_eq!(code, 1, "stderr: {stderr}");
+    let j2: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(j2["stats"]["cache_hits"], 0);
+    assert!(j2["root"]["children"].as_array().unwrap().is_empty());
+    assert!(j2["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|d| d["code"] == "residual_raw_difference"));
+}
+
+#[test]
+fn json_structural_diff_ignores_key_order_and_preserves_residual_raw() {
+    let tmp = TempDir::new().unwrap();
+
+    // Key-order / whitespace only difference.
+    let jl = tmp.path().join("eq_l.json");
+    let jr = tmp.path().join("eq_r.json");
+    fs::write(&jl, r#"{"a": 1, "b": 2}"#).unwrap();
+    fs::write(&jr, r#"{"b":2,"a":1}"#).unwrap();
+
+    let (code, stdout, stderr) =
+        run_cli(&[jl.to_str().unwrap(), jr.to_str().unwrap(), "--json", "-"]);
+    assert_eq!(code, 1, "stderr: {stderr}");
+    let jeq: Value = serde_json::from_str(&stdout).unwrap();
+    let details = jeq["root"]["details"].as_array().unwrap();
+    assert!(details.iter().any(|d| d["type"] == "byte_summary"));
+    assert!(!details.iter().any(|d| d["category"] == "json.value"));
+    assert!(details
+        .iter()
+        .any(|d| d["code"] == "residual_raw_difference"));
+
+    // Structural difference.
+    let sl = tmp.path().join("st_l.json");
+    let sr = tmp.path().join("st_r.json");
+    fs::write(&sl, r#"{"a":1,"b":{"x":true}}"#).unwrap();
+    fs::write(&sr, r#"{"b":{"x":false,"y":2},"a":1}"#).unwrap();
+
+    let (code, stdout, stderr) =
+        run_cli(&[sl.to_str().unwrap(), sr.to_str().unwrap(), "--json", "-"]);
+    assert_eq!(code, 1, "stderr: {stderr}");
+    let jst: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(jst["root"]["kind"], "structure_changed");
+    let details = jst["root"]["details"].as_array().unwrap();
+    assert!(details.iter().any(|d| d["type"] == "byte_summary"));
+    assert!(details.iter().any(|d| d["category"] == "json.value"
+        && d["item"] == "/b/x"
+        && d["left"] == "true"
+        && d["right"] == "false"));
+    assert!(details.iter().any(|d| d["category"] == "json.value"
+        && d["item"] == "/b/y"
+        && d["left"].is_null()
+        && d["right"] == "2"));
+
+    // Non-JSON text starting with '[' falls back cleanly to TextHunk.
+    let tl = tmp.path().join("log_l.txt");
+    let tr = tmp.path().join("log_r.txt");
+    fs::write(&tl, "[INFO] started v1\n").unwrap();
+    fs::write(&tr, "[INFO] started v2\n").unwrap();
+
+    let (code, stdout, stderr) =
+        run_cli(&[tl.to_str().unwrap(), tr.to_str().unwrap(), "--json", "-"]);
+    assert_eq!(code, 1, "stderr: {stderr}");
+    let jtxt: Value = serde_json::from_str(&stdout).unwrap();
+    assert!(jtxt["root"]["details"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|d| d["type"] == "text_hunk"));
+}

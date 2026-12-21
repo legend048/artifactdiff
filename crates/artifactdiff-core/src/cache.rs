@@ -188,12 +188,21 @@ pub fn semantic_options_digest(
     max_text_bytes: u64,
     max_text_lines: usize,
     max_elf_bytes: u64,
+    ignore_metadata: bool,
+    exclude_globs: &[String],
 ) -> String {
     let mut hasher = blake3::Hasher::new();
-    hasher.update(&[u8::from(shallow)]);
+    hasher.update(&[u8::from(shallow), u8::from(ignore_metadata)]);
     hasher.update(&max_text_bytes.to_le_bytes());
     hasher.update(&(max_text_lines as u64).to_le_bytes());
     hasher.update(&max_elf_bytes.to_le_bytes());
+    let mut sorted = exclude_globs.to_vec();
+    sorted.sort();
+    sorted.dedup();
+    hasher.update(&(sorted.len() as u64).to_le_bytes());
+    for g in &sorted {
+        hash_str(&mut hasher, g);
+    }
     hasher.finalize().to_hex().to_string()
 }
 

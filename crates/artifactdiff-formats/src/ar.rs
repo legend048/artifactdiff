@@ -107,7 +107,8 @@ impl Comparator for ArComparator {
         };
 
         let mut node = DiffNode::new(ArtifactPath::root(), DiffKind::Identical);
-        let order_changed = detect_order_change(&left_order, &right_order);
+        let order_changed =
+            !ctx.options.ignore_metadata && detect_order_change(&left_order, &right_order);
         if order_changed {
             node.details.push(DiffDetail::MetadataChange {
                 field: "ar.member_order".to_string(),
@@ -219,6 +220,9 @@ fn scan_ar(
         };
 
         let key = occ.next_key(raw_name);
+        if ctx.is_entry_excluded(&escape_bytes(&key.0)) {
+            continue;
+        }
         order.push(key.clone());
         map.insert(
             key,
@@ -246,10 +250,12 @@ fn compare_ar_member(
         segments: vec![seg.clone()],
     };
     let mut meta_details = Vec::new();
-    compare_metadata_field(&mut meta_details, "ar.mode", &lm.mode, &rm.mode);
-    compare_metadata_field(&mut meta_details, "ar.uid", &lm.uid, &rm.uid);
-    compare_metadata_field(&mut meta_details, "ar.gid", &lm.gid, &rm.gid);
-    compare_metadata_field(&mut meta_details, "ar.mtime", &lm.mtime, &rm.mtime);
+    if !ctx.options.ignore_metadata {
+        compare_metadata_field(&mut meta_details, "ar.mode", &lm.mode, &rm.mode);
+        compare_metadata_field(&mut meta_details, "ar.uid", &lm.uid, &rm.uid);
+        compare_metadata_field(&mut meta_details, "ar.gid", &lm.gid, &rm.gid);
+        compare_metadata_field(&mut meta_details, "ar.mtime", &lm.mtime, &rm.mtime);
+    }
 
     // Identical content hash: skip deeper parsing, preserve metadata diffs.
     if lm.blake3 == rm.blake3 {

@@ -111,7 +111,8 @@ impl Comparator for TarComparator {
         };
 
         let mut node = DiffNode::new(ArtifactPath::root(), DiffKind::Identical);
-        let order_changed = detect_order_change(&left_order, &right_order);
+        let order_changed =
+            !ctx.options.ignore_metadata && detect_order_change(&left_order, &right_order);
         if order_changed {
             node.details.push(DiffDetail::MetadataChange {
                 field: "tar.member_order".to_string(),
@@ -268,6 +269,9 @@ fn scan_tar(
         };
 
         let key = occ.next_key(raw_name);
+        if ctx.is_entry_excluded(&escape_bytes(&key.0)) {
+            continue;
+        }
         order.push(key.clone());
         map.insert(
             key,
@@ -303,10 +307,12 @@ fn compare_tar_member(
         lm.entry_type_label,
         rm.entry_type_label,
     );
-    compare_metadata_field(&mut meta_details, "tar.mode", &lm.mode, &rm.mode);
-    compare_metadata_field(&mut meta_details, "tar.uid", &lm.uid, &rm.uid);
-    compare_metadata_field(&mut meta_details, "tar.gid", &lm.gid, &rm.gid);
-    compare_metadata_field(&mut meta_details, "tar.mtime", &lm.mtime, &rm.mtime);
+    if !ctx.options.ignore_metadata {
+        compare_metadata_field(&mut meta_details, "tar.mode", &lm.mode, &rm.mode);
+        compare_metadata_field(&mut meta_details, "tar.uid", &lm.uid, &rm.uid);
+        compare_metadata_field(&mut meta_details, "tar.gid", &lm.gid, &rm.gid);
+        compare_metadata_field(&mut meta_details, "tar.mtime", &lm.mtime, &rm.mtime);
+    }
 
     if lm.kind != rm.kind {
         let mut node = DiffNode::new(entry_path, DiffKind::TypeChanged);

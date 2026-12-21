@@ -127,7 +127,8 @@ impl Comparator for ZipComparator {
         drop(right_reader);
 
         let mut node = DiffNode::new(ArtifactPath::root(), DiffKind::Identical);
-        let order_changed = detect_order_change(&left_order, &right_order);
+        let order_changed =
+            !ctx.options.ignore_metadata && detect_order_change(&left_order, &right_order);
         if order_changed {
             node.details.push(DiffDetail::MetadataChange {
                 field: "zip.member_order".to_string(),
@@ -481,6 +482,9 @@ fn index_zip_cd(
         let last_modified = format_dos_datetime(dos_date, dos_time);
         let compression = compression_name(method).to_string();
         let key = occ.next_key(raw_name);
+        if ctx.is_entry_excluded(&escape_bytes(&key.0)) {
+            continue;
+        }
         order.push(key.clone());
         map.insert(
             key,
@@ -636,24 +640,26 @@ fn compare_zip_entry(
         segments: vec![seg.clone()],
     };
     let mut meta_details = Vec::new();
-    compare_metadata_field(
-        &mut meta_details,
-        "zip.compression",
-        &lm.compression,
-        &rm.compression,
-    );
-    compare_metadata_field(
-        &mut meta_details,
-        "zip.unix_mode",
-        lm.unix_mode.map(|m| format!("{m:o}")).unwrap_or_default(),
-        rm.unix_mode.map(|m| format!("{m:o}")).unwrap_or_default(),
-    );
-    compare_metadata_field(
-        &mut meta_details,
-        "zip.last_modified",
-        &lm.last_modified,
-        &rm.last_modified,
-    );
+    if !ctx.options.ignore_metadata {
+        compare_metadata_field(
+            &mut meta_details,
+            "zip.compression",
+            &lm.compression,
+            &rm.compression,
+        );
+        compare_metadata_field(
+            &mut meta_details,
+            "zip.unix_mode",
+            lm.unix_mode.map(|m| format!("{m:o}")).unwrap_or_default(),
+            rm.unix_mode.map(|m| format!("{m:o}")).unwrap_or_default(),
+        );
+        compare_metadata_field(
+            &mut meta_details,
+            "zip.last_modified",
+            &lm.last_modified,
+            &rm.last_modified,
+        );
+    }
 
     if lm.kind != rm.kind {
         let mut node = DiffNode::new(entry_path, DiffKind::TypeChanged);

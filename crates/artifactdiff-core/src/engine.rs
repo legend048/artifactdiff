@@ -14,7 +14,7 @@ use crate::difference::{
     REPORT_SCHEMA_VERSION,
 };
 use crate::error::CompareError;
-use crate::path::{bytes_to_hex, escape_bytes, ArtifactPath};
+use crate::path::{bytes_to_hex, escape_bytes, glob_matches, ArtifactPath};
 use crate::scheduler::Scheduler;
 
 /// Options controlling a single comparison invocation.
@@ -25,6 +25,17 @@ pub struct CompareOptions {
     pub include_stats: bool,
     pub threads: usize,
     pub persistent_cache: Option<PersistentCacheConfig>,
+    pub exclude_globs: Vec<String>,
+    pub ignore_metadata: bool,
+}
+
+impl CompareOptions {
+    /// Return `true` if `logical_path` matches any configured `--exclude` glob.
+    pub fn is_excluded(&self, logical_path: &str) -> bool {
+        self.exclude_globs
+            .iter()
+            .any(|pat| glob_matches(pat, logical_path))
+    }
 }
 
 impl Default for CompareOptions {
@@ -38,6 +49,8 @@ impl Default for CompareOptions {
             include_stats: false,
             threads,
             persistent_cache: None,
+            exclude_globs: Vec::new(),
+            ignore_metadata: false,
         }
     }
 }
@@ -56,6 +69,7 @@ pub struct CompareContext {
     pub persistent_cache: Option<Arc<PersistentCache>>,
     pub pending_cache_writes: Option<PendingCacheWrites>,
     pub semantic_options_digest: String,
+    pub current_prefix: Vec<String>,
 }
 
 impl CompareContext {
@@ -71,6 +85,29 @@ impl CompareContext {
             persistent_cache: self.persistent_cache.clone(),
             pending_cache_writes: self.pending_cache_writes.clone(),
             semantic_options_digest: self.semantic_options_digest.clone(),
+            current_prefix: self.current_prefix.clone(),
+        }
+    }
+
+    /// Produce a child context at `depth + 1` with `segment` appended to `current_prefix`.
+    pub fn child_at(&self, segment: &str) -> Self {
+        let mut ctx = self.child();
+        ctx.current_prefix.push(segment.to_string());
+        ctx
+    }
+
+    /// Return `true` if `entry_name` under the current logical prefix matches any `--exclude` glob.
+    pub fn is_entry_excluded(&self, entry_name: &str) -> bool {
+        if self.options.exclude_globs.is_empty() {
+            return false;
+        }
+        if self.current_prefix.is_empty() {
+            self.options.is_excluded(entry_name)
+        } else {
+            let mut rel = self.current_prefix.join("/");
+            rel.push('/');
+            rel.push_str(entry_name);
+            self.options.is_excluded(&rel)
         }
     }
 
@@ -82,6 +119,18 @@ impl CompareContext {
         node_path: ArtifactPath,
     ) -> Result<DiffNode, CompareError> {
         let child_ctx = self.child();
+        compare_node_with_ctx(left, right, &child_ctx, node_path)
+    }
+
+    /// Recursively compare a pair of child artifacts at `depth + 1` under `segment`.
+    pub fn compare_child_at(
+        &self,
+        left: &Artifact,
+        right: &Artifact,
+        node_path: ArtifactPath,
+        segment: &str,
+    ) -> Result<DiffNode, CompareError> {
+        let child_ctx = self.child_at(segment);
         compare_node_with_ctx(left, right, &child_ctx, node_path)
     }
 
@@ -231,6 +280,8 @@ impl ComparisonEngine {
             options.budget.max_text_bytes,
             options.budget.max_text_lines,
             options.budget.max_elf_bytes,
+            options.ignore_metadata,
+            &options.exclude_globs,
         );
         let ctx = CompareContext {
             budget: Arc::clone(&budget),
@@ -242,6 +293,7 @@ impl ComparisonEngine {
             persistent_cache: persistent_cache.clone(),
             pending_cache_writes: pending_cache_writes.clone(),
             semantic_options_digest: options_digest,
+            current_prefix: Vec::new(),
         };
 
         let mut diagnostics = Vec::new();

@@ -32,7 +32,7 @@ pub use difference::{
 };
 pub use engine::{CompareContext, CompareOptions, ComparisonEngine};
 pub use error::CompareError;
-pub use path::{bytes_to_hex, escape_bytes, os_str_bytes, ArtifactPath, PathSegment};
+pub use path::{bytes_to_hex, escape_bytes, glob_matches, os_str_bytes, ArtifactPath, PathSegment};
 pub use scheduler::Scheduler;
 pub use spool::{
     spool_reader_bounded, BoundedSpoolWriter, ManagedBytes, ReadSeek, SpoolResult, SpooledData,

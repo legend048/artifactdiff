@@ -4,8 +4,8 @@ use std::io::Read;
 use std::path::Path;
 
 use artifactdiff_core::{
-    os_str_bytes, Artifact, ArtifactPath, ArtifactSource, Comparator, CompareContext, CompareError,
-    Diagnostic, DiffDetail, DiffKind, DiffNode, FileKind, Format, PathSegment,
+    escape_bytes, os_str_bytes, Artifact, ArtifactPath, ArtifactSource, Comparator, CompareContext,
+    CompareError, Diagnostic, DiffDetail, DiffKind, DiffNode, FileKind, Format, PathSegment,
 };
 
 use crate::archive_util::{
@@ -226,9 +226,14 @@ impl Comparator for DirectoryComparator {
         let results =
             ctx.scheduler
                 .map_parallel(&ctx.budget, matched, |(name, left_item, right_item)| {
+                    let name_escaped = escape_bytes(&name);
                     let seg = PathSegment::new(name, 0);
-                    let mut child =
-                        ctx.compare_child(&left_item, &right_item, ArtifactPath::root())?;
+                    let mut child = ctx.compare_child_at(
+                        &left_item,
+                        &right_item,
+                        ArtifactPath::root(),
+                        &name_escaped,
+                    )?;
                     if child.kind != DiffKind::Identical {
                         prefix_subtree(&mut child, &seg);
                         Ok(Some(child))
@@ -267,6 +272,9 @@ fn read_dir_map(
         }
         let entry = entry_res.map_err(|e| DirReadError::Io(CompareError::io(&display, e)))?;
         let name = os_str_bytes(&entry.file_name()).to_vec();
+        if ctx.is_entry_excluded(&escape_bytes(&name)) {
+            continue;
+        }
         let artifact = Artifact::from_path(&entry.path()).map_err(DirReadError::Io)?;
         map.insert(name, artifact);
     }
