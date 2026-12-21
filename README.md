@@ -82,19 +82,23 @@ Measured inside `Ubuntu-24.04` WSL2 on native ext4 (`Linux-6.18.58.1-microsoft-s
 
 | Workload | ArtifactDiff ms | Diffoscope 314 ms | Speedup (DS/AD) | AD OS RSS MiB | DS OS RSS MiB |
 |---|---:|---:|---:|---:|---:|
-| `identical_64m` (two 64 MiB files) | 84.84 | 284.95 | **3.36x** | 24.77 | 28.81 |
-| `changed_64m_early` (diff at byte 16) | 77.49 | >30,000 (timeout) | n/a | 24.77 | 1,587.09 |
-| `changed_64m_late` (diff at 64 MiB - 16) | 87.02 | >30,000 (timeout) | n/a | 24.77 | 1,590.11 |
-| `tar_1000_t8` (1,000 entries, 200 changed) | 66.64 | 8,663.65 | **130.01x** | 27.21 | 59.51 |
-| `zip_1000_t8` (1,000 entries, 100 changed) | 35.71 | 14,541.65 | **407.22x** | 27.21 | 79.84 |
-| `nested_targz_pruning` (100 entries, 1 leaf changed) | 13.86 | 1,604.27 | **115.75x** | 27.21 | 54.61 |
+| `identical_64m` (two 64 MiB files) | 91.25 | 296.18 | **3.25x** | 25.46 | 28.78 |
+| `changed_64m_early` (diff at byte 16) | 77.13 | >30,000 (timeout) | n/a | 25.46 | 1,586.84 |
+| `changed_64m_late` (diff at 64 MiB - 16) | 74.10 | >30,000 (timeout) | n/a | 25.46 | 1,587.00 |
+| `tar_1000_t8` (1,000 entries, 200 changed) | 69.08 | 8,778.01 | **127.07x** | 27.53 | 58.84 |
+| `zip_1000_t8` (1,000 entries, 100 changed) | 42.17 | 15,115.90 | **358.45x** | 27.53 | 79.54 |
+| `nested_targz_pruning` (100 entries, 1 leaf changed) | 14.36 | 1,671.05 | **116.37x** | 27.53 | 54.58 |
+| `nested_tarbz2_pruning` (100 entries, 1 leaf changed) | 20.50 | 1,716.15 | **83.71x** | 27.53 | 52.61 |
+| `json_large_reordered` (2,000 keys reversed, 50 changed) | 18.31 | 1,072.81 | **58.59x** | 27.53 | 36.23 |
+| `tar_500_renames` (500 entries, 100 renamed) | 22.51 | 2,522.99 | **112.08x** | 27.53 | 46.07 |
+| `zip_dup_entries` (180 unique + 20 duplicated) | 16.61 | 4,605.79 | **277.29x** | 27.53 | 49.34 |
 
 Note: Diffoscope formats hex dumps for differing raw binaries (causing the 30s timeout and ~1.59 GiB RSS on 64 MiB files) and covers far more formats than ArtifactDiff v0.3.
 
 ### Persistent Cache (`redb`) Highlights
 
-- Linux ext4 (`tar_1000`): uncached `58.16 ms`, cold `--cache` `109.25 ms`, warm `--cache` **`31.57 ms`** (`cache_hits=1`, `peak_mem=0`).
-- Windows (`tar_1000`): cold JSON cache (v0.1.0) `1,180.99 ms` → cold `redb` schema v2 cache (v0.3.0) **`182.27 ms`** (**6.48x faster**); warm `59.94 ms` (`cache_hits=1`, `peak_mem=0`).
+- Linux ext4 (`tar_1000`): uncached `83.04 ms`, cold `--cache` `120.75 ms`, warm `--cache` **`33.71 ms`** (`cache_hits=1`, `peak_mem=0`).
+- Windows (`tar_1000`): cold JSON cache (v0.1.0) `1,180.99 ms` → cold `redb` schema v2 cache (v0.3.0) **`217.28 ms`** (**5.44x faster**); warm `73.15 ms` (`cache_hits=1`, `peak_mem=0`).
 
 Reproduce on Linux:
 

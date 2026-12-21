@@ -7,6 +7,7 @@ Does not modify or commit large fixtures.
 """
 
 import argparse
+import bz2
 import gzip
 import io
 import json
@@ -18,6 +19,7 @@ import sys
 import tarfile
 import tempfile
 import time
+import warnings
 import zipfile
 from pathlib import Path
 
@@ -63,6 +65,76 @@ def make_nested_targz(path: Path, entry_count: int, variant: str) -> None:
     with open(path, "wb") as f:
         with gzip.GzipFile(filename="nested.tar", mode="wb", fileobj=f, mtime=0) as gz:
             gz.write(raw.getvalue())
+
+
+def make_nested_tarbz2(path: Path, entry_count: int, variant: str) -> None:
+    raw = io.BytesIO()
+    with tarfile.open(fileobj=raw, mode="w") as tf:
+        for i in range(entry_count):
+            payload = (f"member {i} stable payload\n" * 100).encode("utf-8")
+            if variant == "b" and i == entry_count - 1:
+                payload = payload + b"modified leaf\n"
+            info = tarfile.TarInfo(name=f"pkg/item_{i:03d}.txt")
+            info.size = len(payload)
+            info.mode = 0o644
+            info.mtime = 0
+            tf.addfile(info, io.BytesIO(payload))
+    with open(path, "wb") as f:
+        f.write(bz2.compress(raw.getvalue()))
+
+
+def make_json_reordered(path: Path, key_count: int, variant: str) -> None:
+    keys = range(key_count) if variant == "a" else reversed(range(key_count))
+    obj = {}
+    for i in keys:
+        tag = f"tag-{i % 17}"
+        active = True
+        if variant == "b" and i % 40 == 0:
+            tag = f"tag-{i % 17}-changed"
+            active = False
+        obj[f"item_{i:04d}"] = {"id": i, "tag": tag, "active": active}
+    path.write_text(json.dumps(obj, indent=2) + "\n", encoding="utf-8")
+
+
+def make_tar_renames(path: Path, entry_count: int, rename_count: int, variant: str) -> None:
+    with tarfile.open(path, "w") as tf:
+        for i in range(entry_count):
+            payload = (f"rename fixture {i} payload\n" * 20).encode("utf-8")
+            if i < rename_count:
+                prefix = "old" if variant == "a" else "renamed"
+                name = f"{prefix}/file_{i:04d}.txt"
+            else:
+                name = f"keep/file_{i:04d}.txt"
+            info = tarfile.TarInfo(name=name)
+            info.size = len(payload)
+            info.mode = 0o644
+            info.mtime = 0
+            tf.addfile(info, io.BytesIO(payload))
+
+
+def make_zip_duplicates(path: Path, unique_count: int, dup_count: int, variant: str) -> None:
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)
+        with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for i in range(unique_count):
+                data = (f"unique entry {i} line\n" * 20).encode("utf-8")
+                zi = zipfile.ZipInfo(
+                    filename=f"uniq_{i:04d}.txt", date_time=(2025, 1, 1, 0, 0, 0)
+                )
+                zi.compress_type = zipfile.ZIP_DEFLATED
+                zf.writestr(zi, data)
+            for i in range(dup_count):
+                first = (f"dup {i} first occurrence\n" * 10).encode("utf-8")
+                second_body = f"dup {i} second occurrence\n"
+                if variant == "b":
+                    second_body = f"dup {i} second occurrence CHANGED\n"
+                second = (second_body * 10).encode("utf-8")
+                for payload in (first, second):
+                    zi = zipfile.ZipInfo(
+                        filename=f"dup_{i:02d}.txt", date_time=(2025, 1, 1, 0, 0, 0)
+                    )
+                    zi.compress_type = zipfile.ZIP_DEFLATED
+                    zf.writestr(zi, payload)
 
 
 def _wait_with_rusage(cmd: list[str], timeout: float | None = None) -> tuple[int | None, float, bool, int | None]:
@@ -234,6 +306,23 @@ def main() -> int:
         make_nested_targz(tgz_a, 100, "a")
         make_nested_targz(tgz_b, 100, "b")
 
+        # v0.3.0 fixtures: .tar.bz2, reordered JSON, TAR renames, duplicate ZIP members.
+        tbz_a, tbz_b = base / "n_a.tar.bz2", base / "n_b.tar.bz2"
+        make_nested_tarbz2(tbz_a, 100, "a")
+        make_nested_tarbz2(tbz_b, 100, "b")
+
+        json_a, json_b = base / "j_a.json", base / "j_b.json"
+        make_json_reordered(json_a, 2000, "a")
+        make_json_reordered(json_b, 2000, "b")
+
+        ren_a, ren_b = base / "r_a.tar", base / "r_b.tar"
+        make_tar_renames(ren_a, 500, 100, "a")
+        make_tar_renames(ren_b, 500, 100, "b")
+
+        zdup_a, zdup_b = base / "zd_a.zip", base / "zd_b.zip"
+        make_zip_duplicates(zdup_a, 180, 20, "a")
+        make_zip_duplicates(zdup_b, 180, 20, "b")
+
         # Compressible gzip fixture for expanded-byte limit test.
         gz_a, gz_b = base / "bomb_a.gz", base / "bomb_b.gz"
         with open(gz_a, "wb") as f:
@@ -253,6 +342,10 @@ def main() -> int:
             ("zip_1000_t4", zip_a, zip_b, ["--threads", "4"]),
             ("zip_1000_t8", zip_a, zip_b, ["--threads", "8"]),
             ("nested_targz_pruning", tgz_a, tgz_b, ["--threads", "4"]),
+            ("nested_tarbz2_pruning", tbz_a, tbz_b, ["--threads", "4"]),
+            ("json_large_reordered", json_a, json_b, ["--threads", "1"]),
+            ("tar_500_renames", ren_a, ren_b, ["--threads", "4"]),
+            ("zip_dup_entries", zdup_a, zdup_b, ["--threads", "4"]),
             ("limit_gzip_1m", gz_a, gz_b, ["--max-expanded-size", "1MiB"]),
         ]
 
@@ -270,6 +363,10 @@ def main() -> int:
                 ("tar_1000_t8", tar_a, tar_b),
                 ("zip_1000_t8", zip_a, zip_b),
                 ("nested_targz_pruning", tgz_a, tgz_b),
+                ("nested_tarbz2_pruning", tbz_a, tbz_b),
+                ("json_large_reordered", json_a, json_b),
+                ("tar_500_renames", ren_a, ren_b),
+                ("zip_dup_entries", zdup_a, zdup_b),
             ]
             by_name = {r["workload"]: r for r in results}
             for name, left, right in shared_workloads:
