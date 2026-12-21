@@ -9,7 +9,7 @@ members = [
 exclude = ["fuzz"]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 license = "MIT"
 
@@ -24,8 +24,9 @@ blake3 = "1"
 clap = { version = "4", features = ["derive"] }
 criterion = { version = "0.5", default-features = false }
 flate2 = "1"
+gimli = { version = "0.31", default-features = false, features = ["read"] }
 lzma-rs = "0.3"
-object = { version = "0.36", default-features = false, features = ["read_core", "elf"] }
+object = { version = "0.36", default-features = false, features = ["read_core", "elf", "pe", "macho"] }
 proptest = "1"
 rayon = "1"
 redb = "2"

@@ -1,0 +1,468 @@
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+
+use serde_json::Value;
+use tempfile::TempDir;
+
+fn bin_path() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_artifactdiff"))
+}
+
+fn run_cli(args: &[&str]) -> (i32, String, String) {
+    let output = Command::new(bin_path()).args(args).output().unwrap();
+    (
+        output.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+    )
+}
+
+#[test]
+fn raw_binary_diff_emits_hex_and_ascii_previews() {
+    let tmp = TempDir::new().unwrap();
+    let left_path = tmp.path().join("left.bin");
+    let right_path = tmp.path().join("right.bin");
+    let json_path = tmp.path().join("report.json");
+    let html_path = tmp.path().join("report.html");
+
+    // Include NUL bytes so format detection chooses Format::Raw.
+    let mut left = b"\x00\x01\x02\x03build=2026-01-01\x00tail".to_vec();
+    let mut right = b"\x00\x01\x02\x03build=2026-12-21\x00tail".to_vec();
+    left.extend_from_slice(&[0u8; 8]);
+    right.extend_from_slice(&[0u8; 8]);
+
+    fs::write(&left_path, &left).unwrap();
+    fs::write(&right_path, &right).unwrap();
+
+    let (code, stdout, stderr) = run_cli(&[
+        left_path.to_str().unwrap(),
+        right_path.to_str().unwrap(),
+        "--json",
+        json_path.to_str().unwrap(),
+        "--html",
+        html_path.to_str().unwrap(),
+    ]);
+    assert_eq!(code, 1, "stderr: {stderr}");
+
+    // Terminal output includes escaped preview.
+    assert!(stdout.contains("preview @0x"), "stdout: {stdout}");
+
+    // HTML output is script-free and includes preview.
+    let html = fs::read_to_string(&html_path).unwrap();
+    assert!(!html.to_ascii_lowercase().contains("<script"));
+    assert!(html.contains("line-del"));
+    assert!(html.contains("line-ins"));
+
+    // JSON output contains ByteDiffPreview entries.
+    let json_text = fs::read_to_string(&json_path).unwrap();
+    let report: Value = serde_json::from_str(&json_text).unwrap();
+    let details = report["root"]["details"].as_array().unwrap();
+    let byte_summary = details
+        .iter()
+        .find(|d| d["type"] == "byte_summary")
+        .expect("missing byte_summary");
+    let previews = byte_summary["previews"]
+        .as_array()
+        .expect("missing previews");
+    assert!(!previews.is_empty());
+    let first = &previews[0];
+    assert_eq!(first["left_ascii"].as_str().unwrap(), "01-01.tail........");
+    assert_eq!(first["right_ascii"].as_str().unwrap(), "12-21.tail........");
+}
+
+fn build_elf64_with_dwarf(comp_dir: &str, producer: &str, corrupt_dwarf: bool) -> Vec<u8> {
+    // Minimal 64-bit little-endian ELF with:
+    //   [0] NULL
+    //   [1] .shstrtab
+    //   [2] .debug_abbrev
+    //   [3] .debug_str
+    //   [4] .debug_info
+    let mut shstrtab = Vec::new();
+    let name_null = 0u32;
+    shstrtab.push(0);
+    let name_shstrtab = shstrtab.len() as u32;
+    shstrtab.extend_from_slice(b".shstrtab\0");
+    let name_abbrev = shstrtab.len() as u32;
+    shstrtab.extend_from_slice(b".debug_abbrev\0");
+    let name_str = shstrtab.len() as u32;
+    shstrtab.extend_from_slice(b".debug_str\0");
+    let name_info = shstrtab.len() as u32;
+    shstrtab.extend_from_slice(b".debug_info\0");
+    let _ = name_null;
+
+    // DWARF .debug_str table
+    let mut debug_str = Vec::new();
+    let cu_name_off = debug_str.len() as u32;
+    debug_str.extend_from_slice(b"main.c\0");
+    let comp_dir_off = debug_str.len() as u32;
+    debug_str.extend_from_slice(comp_dir.as_bytes());
+    debug_str.push(0);
+    let producer_off = debug_str.len() as u32;
+    debug_str.extend_from_slice(producer.as_bytes());
+    debug_str.push(0);
+
+    // DWARF v4 .debug_abbrev:
+    //   abbrev code 1: DW_TAG_compile_unit (0x11), DW_CHILDREN_no (0)
+    //     DW_AT_name (0x03), DW_FORM_strp (0x0e)
+    //     DW_AT_comp_dir (0x1b), DW_FORM_strp (0x0e)
+    //     DW_AT_producer (0x25), DW_FORM_strp (0x0e)
+    //     0, 0
+    //   0 (end of abbrev table)
+    let debug_abbrev: Vec<u8> = vec![
+        1, 0x11, 0, // code 1, DW_TAG_compile_unit, no children
+        0x03, 0x0e, // DW_AT_name, DW_FORM_strp
+        0x1b, 0x0e, // DW_AT_comp_dir, DW_FORM_strp
+        0x25, 0x0e, // DW_AT_producer, DW_FORM_strp
+        0, 0, // end attributes
+        0, // end abbrev table
+    ];
+
+    // DWARF v4 .debug_info:
+    //   unit_length: u32 (length of rest of CU)
+    //   version: u16 = 4
+    //   debug_abbrev_offset: u32 = 0
+    //   address_size: u8 = 8
+    //   ULEB128 abbrev_code = 1
+    //   DW_AT_name: u32 strp
+    //   DW_AT_comp_dir: u32 strp
+    //   DW_AT_producer: u32 strp
+    let mut debug_info = Vec::new();
+    if corrupt_dwarf {
+        // Invalid unit_length / truncated payload to trigger malformed_dwarf.
+        debug_info.extend_from_slice(&0xffff_0000u32.to_le_bytes());
+        debug_info.extend_from_slice(&[0xff, 0xff]);
+    } else {
+        let mut body = Vec::new();
+        body.extend_from_slice(&4u16.to_le_bytes()); // DWARF v4
+        body.extend_from_slice(&0u32.to_le_bytes()); // abbrev_offset = 0
+        body.push(8); // address_size = 8
+        body.push(1); // abbrev code 1
+        body.extend_from_slice(&cu_name_off.to_le_bytes());
+        body.extend_from_slice(&comp_dir_off.to_le_bytes());
+        body.extend_from_slice(&producer_off.to_le_bytes());
+        debug_info.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        debug_info.extend_from_slice(&body);
+    }
+
+    let mut out = vec![0u8; 64]; // ELF64 header placeholder
+
+    let off_shstrtab = out.len() as u64;
+    out.extend_from_slice(&shstrtab);
+    let off_abbrev = out.len() as u64;
+    out.extend_from_slice(&debug_abbrev);
+    let off_str = out.len() as u64;
+    out.extend_from_slice(&debug_str);
+    let off_info = out.len() as u64;
+    out.extend_from_slice(&debug_info);
+
+    // Align section header table to 8 bytes.
+    while !out.len().is_multiple_of(8) {
+        out.push(0);
+    }
+    let shoff = out.len() as u64;
+
+    // ELF64 header
+    out[0..4].copy_from_slice(b"\x7fELF");
+    out[4] = 2; // ELFCLASS64
+    out[5] = 1; // ELFDATA2LSB
+    out[6] = 1; // EV_CURRENT
+    out[16..18].copy_from_slice(&2u16.to_le_bytes()); // ET_EXEC
+    out[18..20].copy_from_slice(&62u16.to_le_bytes()); // EM_X86_64
+    out[20..24].copy_from_slice(&1u32.to_le_bytes()); // EV_CURRENT
+    out[24..32].copy_from_slice(&0x1000u64.to_le_bytes()); // e_entry
+    out[40..48].copy_from_slice(&shoff.to_le_bytes()); // e_shoff
+    out[52..54].copy_from_slice(&64u16.to_le_bytes()); // e_ehsize
+    out[58..60].copy_from_slice(&64u16.to_le_bytes()); // e_shentsize
+    out[60..62].copy_from_slice(&5u16.to_le_bytes()); // e_shnum
+    out[62..64].copy_from_slice(&1u16.to_le_bytes()); // e_shstrndx
+
+    let push_shdr = |buf: &mut Vec<u8>, sh_name: u32, sh_type: u32, offset: u64, size: u64| {
+        buf.extend_from_slice(&sh_name.to_le_bytes());
+        buf.extend_from_slice(&sh_type.to_le_bytes());
+        buf.extend_from_slice(&0u64.to_le_bytes()); // flags
+        buf.extend_from_slice(&0u64.to_le_bytes()); // addr
+        buf.extend_from_slice(&offset.to_le_bytes());
+        buf.extend_from_slice(&size.to_le_bytes());
+        buf.extend_from_slice(&0u32.to_le_bytes()); // link
+        buf.extend_from_slice(&0u32.to_le_bytes()); // info
+        buf.extend_from_slice(&1u64.to_le_bytes()); // addralign
+        buf.extend_from_slice(&0u64.to_le_bytes()); // entsize
+    };
+
+    push_shdr(&mut out, 0, 0, 0, 0); // NULL
+    push_shdr(
+        &mut out,
+        name_shstrtab,
+        3,
+        off_shstrtab,
+        shstrtab.len() as u64,
+    ); // SHT_STRTAB
+    push_shdr(
+        &mut out,
+        name_abbrev,
+        1,
+        off_abbrev,
+        debug_abbrev.len() as u64,
+    ); // SHT_PROGBITS
+    push_shdr(&mut out, name_str, 1, off_str, debug_str.len() as u64);
+    push_shdr(&mut out, name_info, 1, off_info, debug_info.len() as u64);
+
+    out
+}
+
+#[test]
+fn elf_dwarf_metadata_diff_reports_comp_dir_and_producer() {
+    let tmp = TempDir::new().unwrap();
+    let left_path = tmp.path().join("left.elf");
+    let right_path = tmp.path().join("right.elf");
+    let json_path = tmp.path().join("report.json");
+
+    fs::write(
+        &left_path,
+        build_elf64_with_dwarf("/build/run-a", "clang 18.1", false),
+    )
+    .unwrap();
+    fs::write(
+        &right_path,
+        build_elf64_with_dwarf("/build/run-b", "clang 19.0", false),
+    )
+    .unwrap();
+
+    let (code, _stdout, stderr) = run_cli(&[
+        left_path.to_str().unwrap(),
+        right_path.to_str().unwrap(),
+        "--json",
+        json_path.to_str().unwrap(),
+    ]);
+    assert_eq!(code, 1, "stderr: {stderr}");
+
+    let report: Value = serde_json::from_str(&fs::read_to_string(&json_path).unwrap()).unwrap();
+    let details = report["root"]["details"].as_array().unwrap();
+    assert!(
+        details.iter().any(|d| d["type"] == "byte_summary"),
+        "expected residual byte_summary"
+    );
+    assert!(
+        details.iter().any(|d| d["category"] == "elf.dwarf"
+            && d["item"] == "cu[0].comp_dir"
+            && d["left"] == "/build/run-a"
+            && d["right"] == "/build/run-b"),
+        "expected elf.dwarf comp_dir diff: {details:?}"
+    );
+    assert!(
+        details.iter().any(|d| d["category"] == "elf.dwarf"
+            && d["item"] == "cu[0].producer"
+            && d["left"] == "clang 18.1"
+            && d["right"] == "clang 19.0"),
+        "expected elf.dwarf producer diff: {details:?}"
+    );
+}
+
+fn build_minimal_pe64(text_bytes: &[u8]) -> Vec<u8> {
+    let mut out = vec![0u8; 0x200];
+
+    // DOS header
+    out[0..2].copy_from_slice(b"MZ");
+    out[60..64].copy_from_slice(&0x40u32.to_le_bytes()); // e_lfanew = 0x40
+
+    // PE signature at 0x40
+    out[0x40..0x44].copy_from_slice(b"PE\0\0");
+
+    // COFF File Header (20 bytes at 0x44..0x58)
+    out[0x44..0x46].copy_from_slice(&0x8664u16.to_le_bytes()); // Machine: AMD64
+    out[0x46..0x48].copy_from_slice(&1u16.to_le_bytes()); // NumberOfSections: 1
+    out[0x54..0x56].copy_from_slice(&0x70u16.to_le_bytes()); // SizeOfOptionalHeader: 112 (PE32+ min)
+    out[0x56..0x58].copy_from_slice(&0x0022u16.to_le_bytes()); // Characteristics: EXECUTABLE_IMAGE | LARGE_ADDRESS_AWARE
+
+    // Optional Header PE32+ (112 bytes at 0x58..0xC8)
+    out[0x58..0x5a].copy_from_slice(&0x020bu16.to_le_bytes()); // Magic: PE32+
+    out[0x68..0x6c].copy_from_slice(&0x1000u32.to_le_bytes()); // AddressOfEntryPoint
+    out[0x70..0x78].copy_from_slice(&0x0040_0000u64.to_le_bytes()); // ImageBase
+    out[0x78..0x7c].copy_from_slice(&0x1000u32.to_le_bytes()); // SectionAlignment
+    out[0x7c..0x80].copy_from_slice(&0x200u32.to_le_bytes()); // FileAlignment
+    out[0x90..0x94].copy_from_slice(&0x2000u32.to_le_bytes()); // SizeOfImage
+    out[0x94..0x98].copy_from_slice(&0x200u32.to_le_bytes()); // SizeOfHeaders
+    out[0xc4..0xc8].copy_from_slice(&0u32.to_le_bytes()); // NumberOfRvaAndSizes
+
+    // Section header 0 (40 bytes at 0xC8..0xF0)
+    out[0xc8..0xcd].copy_from_slice(b".text");
+    out[0xd0..0xd4].copy_from_slice(&(text_bytes.len() as u32).to_le_bytes()); // VirtualSize
+    out[0xd4..0xd8].copy_from_slice(&0x1000u32.to_le_bytes()); // VirtualAddress
+    out[0xd8..0xdc].copy_from_slice(&0x200u32.to_le_bytes()); // SizeOfRawData
+    out[0xdc..0xe0].copy_from_slice(&0x200u32.to_le_bytes()); // PointerToRawData
+    out[0xec..0xf0].copy_from_slice(&0x6000_0020u32.to_le_bytes()); // CODE | EXECUTE | READ
+
+    // Raw section payload at 0x200
+    let mut sec = vec![0u8; 0x200];
+    let n = text_bytes.len().min(sec.len());
+    sec[..n].copy_from_slice(&text_bytes[..n]);
+    out.extend_from_slice(&sec);
+
+    out
+}
+
+#[test]
+fn pe_binary_structural_diff_reports_sections_and_headers() {
+    let tmp = TempDir::new().unwrap();
+    let left_path = tmp.path().join("left.exe");
+    let right_path = tmp.path().join("right.exe");
+    let json_path = tmp.path().join("report.json");
+
+    fs::write(&left_path, build_minimal_pe64(b"\x90\x90\xc3")).unwrap();
+    fs::write(&right_path, build_minimal_pe64(b"\x90\xcc\xc3")).unwrap();
+
+    let (code, _stdout, stderr) = run_cli(&[
+        left_path.to_str().unwrap(),
+        right_path.to_str().unwrap(),
+        "--json",
+        json_path.to_str().unwrap(),
+    ]);
+    assert_eq!(code, 1, "stderr: {stderr}");
+
+    let report: Value = serde_json::from_str(&fs::read_to_string(&json_path).unwrap()).unwrap();
+    let details = report["root"]["details"].as_array().unwrap();
+    assert!(details.iter().any(|d| d["type"] == "byte_summary"));
+    assert!(
+        details
+            .iter()
+            .any(|d| d["category"] == "pe.section" && d["item"] == ".text"),
+        "expected pe.section .text diff: {details:?}"
+    );
+}
+
+fn build_minimal_macho64(text_bytes: &[u8]) -> Vec<u8> {
+    // mach_header_64 (32 bytes)
+    // LC_SEGMENT_64 (72 bytes) + section_64 (80 bytes) = 152 bytes load command
+    // section data at offset 0x100
+    let mut out = vec![0u8; 0x100 + text_bytes.len()];
+    let ncmds: u32 = 1;
+    let sizeofcmds: u32 = 72 + 80;
+
+    // mach_header_64
+    out[0..4].copy_from_slice(&0xfeed_facfu32.to_le_bytes()); // MH_MAGIC_64
+    out[4..8].copy_from_slice(&0x0100_0007u32.to_le_bytes()); // CPU_TYPE_X86_64
+    out[8..12].copy_from_slice(&3u32.to_le_bytes()); // CPU_SUBTYPE_X86_64_ALL
+    out[12..16].copy_from_slice(&2u32.to_le_bytes()); // MH_EXECUTE
+    out[16..20].copy_from_slice(&ncmds.to_le_bytes());
+    out[20..24].copy_from_slice(&sizeofcmds.to_le_bytes());
+    out[24..28].copy_from_slice(&0u32.to_le_bytes()); // flags
+    out[28..32].copy_from_slice(&0u32.to_le_bytes()); // reserved
+
+    // LC_SEGMENT_64 at offset 32 (72 bytes)
+    out[32..36].copy_from_slice(&0x19u32.to_le_bytes()); // LC_SEGMENT_64
+    out[36..40].copy_from_slice(&sizeofcmds.to_le_bytes());
+    out[40..46].copy_from_slice(b"__TEXT");
+    out[56..64].copy_from_slice(&0x1000u64.to_le_bytes()); // vmaddr
+    out[64..72].copy_from_slice(&(text_bytes.len() as u64).to_le_bytes()); // vmsize
+    out[72..80].copy_from_slice(&0x100u64.to_le_bytes()); // fileoff
+    out[80..88].copy_from_slice(&(text_bytes.len() as u64).to_le_bytes()); // filesize
+    out[88..92].copy_from_slice(&5u32.to_le_bytes()); // maxprot
+    out[92..96].copy_from_slice(&5u32.to_le_bytes()); // initprot
+    out[96..100].copy_from_slice(&1u32.to_le_bytes()); // nsects
+
+    // section_64 at offset 104 (80 bytes)
+    out[104..110].copy_from_slice(b"__text");
+    out[120..126].copy_from_slice(b"__TEXT");
+    out[136..144].copy_from_slice(&0x1000u64.to_le_bytes()); // addr
+    out[144..152].copy_from_slice(&(text_bytes.len() as u64).to_le_bytes()); // size
+    out[152..156].copy_from_slice(&0x100u32.to_le_bytes()); // offset
+
+    // Section bytes at 0x100
+    out[0x100..].copy_from_slice(text_bytes);
+    out
+}
+
+#[test]
+fn macho_binary_structural_diff_reports_sections_and_headers() {
+    let tmp = TempDir::new().unwrap();
+    let left_path = tmp.path().join("left.macho");
+    let right_path = tmp.path().join("right.macho");
+    let json_path = tmp.path().join("report.json");
+
+    fs::write(&left_path, build_minimal_macho64(b"\x90\x90\xc3")).unwrap();
+    fs::write(&right_path, build_minimal_macho64(b"\x90\xcc\xc3")).unwrap();
+
+    let (code, _stdout, stderr) = run_cli(&[
+        left_path.to_str().unwrap(),
+        right_path.to_str().unwrap(),
+        "--json",
+        json_path.to_str().unwrap(),
+    ]);
+    assert_eq!(code, 1, "stderr: {stderr}");
+
+    let report: Value = serde_json::from_str(&fs::read_to_string(&json_path).unwrap()).unwrap();
+    let details = report["root"]["details"].as_array().unwrap();
+    assert!(details.iter().any(|d| d["type"] == "byte_summary"));
+    assert!(
+        details
+            .iter()
+            .any(|d| d["category"] == "macho.section" && d["item"] == "__text"),
+        "expected macho.section __text diff: {details:?}"
+    );
+}
+
+#[test]
+fn malformed_pe_macho_and_dwarf_never_panic() {
+    let tmp = TempDir::new().unwrap();
+
+    // Truncated PE header.
+    let mut bad_pe = vec![0u8; 72];
+    bad_pe[0..2].copy_from_slice(b"MZ");
+    bad_pe[60..64].copy_from_slice(&64u32.to_le_bytes());
+    bad_pe[64..68].copy_from_slice(b"PE\0\0");
+    let mut bad_pe_r = bad_pe.clone();
+    bad_pe_r[70] = 1;
+    let p_l = tmp.path().join("bad_l.exe");
+    let p_r = tmp.path().join("bad_r.exe");
+    let p_j = tmp.path().join("pe.json");
+    fs::write(&p_l, &bad_pe).unwrap();
+    fs::write(&p_r, &bad_pe_r).unwrap();
+    let (code, _, stderr) = run_cli(&[
+        p_l.to_str().unwrap(),
+        p_r.to_str().unwrap(),
+        "--json",
+        p_j.to_str().unwrap(),
+    ]);
+    assert_eq!(code, 3, "stderr: {stderr}");
+
+    // Truncated Mach-O 64-bit header (28 bytes; mach_header_64 requires 32).
+    let mut bad_macho = vec![0u8; 28];
+    bad_macho[0..4].copy_from_slice(&0xfeed_facfu32.to_le_bytes());
+    bad_macho[16..20].copy_from_slice(&5u32.to_le_bytes()); // claims 5 load cmds
+    bad_macho[20..24].copy_from_slice(&4096u32.to_le_bytes());
+    let mut bad_macho_r = bad_macho.clone();
+    bad_macho_r[27] = 1;
+    let m_l = tmp.path().join("bad_l.macho");
+    let m_r = tmp.path().join("bad_r.macho");
+    let m_j = tmp.path().join("macho.json");
+    fs::write(&m_l, &bad_macho).unwrap();
+    fs::write(&m_r, &bad_macho_r).unwrap();
+    let (code, _, stderr) = run_cli(&[
+        m_l.to_str().unwrap(),
+        m_r.to_str().unwrap(),
+        "--json",
+        m_j.to_str().unwrap(),
+    ]);
+    assert_eq!(code, 3, "stderr: {stderr}");
+
+    // ELF with corrupt .debug_info emits malformed_dwarf warning without panicking.
+    let e_l = tmp.path().join("dwarf_l.elf");
+    let e_r = tmp.path().join("dwarf_r.elf");
+    let e_j = tmp.path().join("dwarf.json");
+    fs::write(&e_l, build_elf64_with_dwarf("/a", "gcc", true)).unwrap();
+    fs::write(&e_r, build_elf64_with_dwarf("/b", "gcc", false)).unwrap();
+    let (code, _, stderr) = run_cli(&[
+        e_l.to_str().unwrap(),
+        e_r.to_str().unwrap(),
+        "--json",
+        e_j.to_str().unwrap(),
+    ]);
+    assert_eq!(code, 1, "stderr: {stderr}");
+    let report: Value = serde_json::from_str(&fs::read_to_string(&e_j).unwrap()).unwrap();
+    let details = report["root"]["details"].as_array().unwrap();
+    assert!(
+        details.iter().any(|d| d["code"] == "malformed_dwarf"),
+        "expected malformed_dwarf diagnostic: {details:?}"
+    );
+}

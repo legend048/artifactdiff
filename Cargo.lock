@@ -102,7 +102,7 @@ checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
 
 [[package]]
 name = "artifactdiff-cli"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "ar",
@@ -120,7 +120,7 @@ dependencies = [
 
 [[package]]
 name = "artifactdiff-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "blake3",
  "rayon",
@@ -133,13 +133,14 @@ dependencies = [
 
 [[package]]
 name = "artifactdiff-formats"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "ar",
  "artifactdiff-core",
  "blake3",
  "criterion",
  "flate2",
+ "gimli",
  "lzma-rs",
  "object",
  "proptest",
@@ -152,7 +153,7 @@ dependencies = [
 
 [[package]]
 name = "artifactdiff-report"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "artifactdiff-core",
  "serde_json",
@@ -552,6 +553,12 @@ dependencies = [
  "r-efi",
  "rand_core",
 ]
+
+[[package]]
+name = "gimli"
+version = "0.31.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "07e28edb80900c19c28f1072f2e8aeca7fa06b23cd4169cefe1af5aa3260783f"
 
 [[package]]
 name = "half"

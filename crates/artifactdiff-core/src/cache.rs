@@ -14,7 +14,7 @@ use crate::path::ArtifactPath;
 pub const DEFAULT_DEDUP_CACHE_CAPACITY: usize = 16_384;
 
 /// Persistent cache on-disk schema version.
-pub const CACHE_SCHEMA_VERSION: u32 = 1;
+pub const CACHE_SCHEMA_VERSION: u32 = 2;
 
 /// Default maximum total size for persistent local disk cache (256 MiB).
 pub const DEFAULT_PERSISTENT_CACHE_MAX_BYTES: u64 = 256 * MIB;
@@ -542,8 +542,19 @@ pub fn estimate_node_report_bytes(node: &DiffNode) -> u64 {
 
 fn estimate_detail_bytes(detail: &DiffDetail) -> u64 {
     match detail {
-        DiffDetail::ByteSummary { ranges, .. } => {
-            192u64.saturating_add((ranges.len() as u64).saturating_mul(32))
+        DiffDetail::ByteSummary {
+            ranges, previews, ..
+        } => {
+            let preview_bytes = previews.iter().fold(0u64, |acc, p| {
+                acc.saturating_add(32)
+                    .saturating_add(p.left_hex.len() as u64)
+                    .saturating_add(p.right_hex.len() as u64)
+                    .saturating_add(p.left_ascii.len() as u64)
+                    .saturating_add(p.right_ascii.len() as u64)
+            });
+            192u64
+                .saturating_add((ranges.len() as u64).saturating_mul(32))
+                .saturating_add(preview_bytes)
         }
         DiffDetail::TextHunk { lines, .. } => lines.iter().fold(64u64, |acc, line| {
             acc.saturating_add(line.content.len() as u64)

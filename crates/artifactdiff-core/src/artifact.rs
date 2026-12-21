@@ -40,7 +40,7 @@ impl FileKind {
     }
 }
 
-/// Detected artifact format (v0.2).
+/// Detected artifact format (v0.3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Format {
@@ -53,6 +53,8 @@ pub enum Format {
     Xz,
     Zstd,
     Elf,
+    Pe,
+    MachO,
     Ar,
 }
 
@@ -296,6 +298,32 @@ pub fn detect_format_from_sample(sample: &[u8]) -> Format {
         return Format::Elf;
     }
 
+    // PE/COFF: DOS "MZ" header with e_lfanew pointing to "PE\0\0" signature.
+    if sample.len() >= 64 && &sample[..2] == b"MZ" {
+        let e_lfanew =
+            u32::from_le_bytes([sample[60], sample[61], sample[62], sample[63]]) as usize;
+        if e_lfanew
+            .checked_add(4)
+            .is_some_and(|end| end <= sample.len() && &sample[e_lfanew..e_lfanew + 4] == b"PE\0\0")
+        {
+            return Format::Pe;
+        }
+    }
+
+    // Mach-O 32/64-bit magic (both endiannesses). Does not claim 0xcafebabe
+    // because that collides with Java class files.
+    if sample.len() >= 28
+        && matches!(
+            &sample[..4],
+            [0xfe, 0xed, 0xfa, 0xce]
+                | [0xce, 0xfa, 0xed, 0xfe]
+                | [0xfe, 0xed, 0xfa, 0xcf]
+                | [0xcf, 0xfa, 0xed, 0xfe]
+        )
+    {
+        return Format::MachO;
+    }
+
     // Unix ar archive / Debian .deb magic: "!<arch>\n".
     if sample.len() >= 8 && &sample[..8] == b"!<arch>\n" {
         return Format::Ar;
@@ -468,5 +496,23 @@ mod tests {
             detect_format_from_sample(b"\x28\xb5\x2f\xfd\x00\x58"),
             Format::Zstd
         );
+
+        // PE binary: MZ + e_lfanew=0x40 + "PE\0\0".
+        let mut pe = vec![0u8; 68];
+        pe[0..2].copy_from_slice(b"MZ");
+        pe[60..64].copy_from_slice(&64u32.to_le_bytes());
+        pe[64..68].copy_from_slice(b"PE\0\0");
+        assert_eq!(detect_format_from_sample(&pe), Format::Pe);
+
+        // Plain text starting with "MZ" must still detect as Text.
+        assert_eq!(
+            detect_format_from_sample(b"MZ hello world this is plain text"),
+            Format::Text
+        );
+
+        // Mach-O 64-bit little-endian header magic.
+        let mut macho = vec![0u8; 32];
+        macho[0..4].copy_from_slice(&[0xcf, 0xfa, 0xed, 0xfe]);
+        assert_eq!(detect_format_from_sample(&macho), Format::MachO);
     }
 }

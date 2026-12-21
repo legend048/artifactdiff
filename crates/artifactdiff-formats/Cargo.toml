@@ -12,6 +12,7 @@ ar.workspace = true
 artifactdiff-core.workspace = true
 blake3.workspace = true
 flate2.workspace = true
+gimli.workspace = true
 lzma-rs.workspace = true
 object.workspace = true
 ruzstd.workspace = true

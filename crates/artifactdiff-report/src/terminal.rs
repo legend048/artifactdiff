@@ -116,6 +116,7 @@ fn render_node(out: &mut String, node: &DiffNode, indent: usize) {
                 first_diff_offset,
                 ranges,
                 ranges_truncated,
+                previews,
             } => {
                 let _ = writeln!(out, "{pad}  sizes: left={left_size} right={right_size}");
                 let _ = writeln!(out, "{pad}  left_blake3:  {left_blake3}");
@@ -135,6 +136,17 @@ fn render_node(out: &mut String, node: &DiffNode, indent: usize) {
                         ""
                     };
                     let _ = writeln!(out, "{pad}  diff_ranges: {}{extra}", shown.join(", "));
+                }
+                for preview in previews.iter().take(4) {
+                    let _ = writeln!(
+                        out,
+                        "{pad}  preview @0x{:x}: - \"{}\" ({}) | + \"{}\" ({})",
+                        preview.offset,
+                        escape_terminal_str(&preview.left_ascii),
+                        escape_terminal_str(&preview.left_hex),
+                        escape_terminal_str(&preview.right_ascii),
+                        escape_terminal_str(&preview.right_hex),
+                    );
                 }
             }
             DiffDetail::TextHunk {

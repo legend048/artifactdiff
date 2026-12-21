@@ -37,6 +37,16 @@ pub struct ByteRange {
     pub end: u64,
 }
 
+/// Bounded hex and ASCII snippet preview for a differing byte run.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct ByteDiffPreview {
+    pub offset: u64,
+    pub left_hex: String,
+    pub right_hex: String,
+    pub left_ascii: String,
+    pub right_ascii: String,
+}
+
 /// Line edit operation inside a text diff hunk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -108,6 +118,8 @@ pub enum DiffDetail {
         first_diff_offset: Option<u64>,
         ranges: Vec<ByteRange>,
         ranges_truncated: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        previews: Vec<ByteDiffPreview>,
     },
     TextHunk {
         left_start_line: usize,
@@ -248,6 +260,7 @@ mod tests {
             first_diff_offset: Some(0),
             ranges: vec![ByteRange { start: 0, end: 1 }],
             ranges_truncated: false,
+            previews: Vec::new(),
         });
         node.details
             .push(DiffDetail::LimitExceeded(BudgetExceeded::new(

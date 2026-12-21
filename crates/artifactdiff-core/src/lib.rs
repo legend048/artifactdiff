@@ -26,8 +26,9 @@ pub use cache::{
 };
 pub use comparator::{Comparator, ComparatorRegistry};
 pub use difference::{
-    ArtifactRef, ByteRange, ComparisonReport, ComparisonStatus, Diagnostic, DiagnosticSeverity,
-    DiffDetail, DiffKind, DiffNode, LineTag, TextDiffLine, REPORT_SCHEMA_VERSION,
+    ArtifactRef, ByteDiffPreview, ByteRange, ComparisonReport, ComparisonStatus, Diagnostic,
+    DiagnosticSeverity, DiffDetail, DiffKind, DiffNode, LineTag, TextDiffLine,
+    REPORT_SCHEMA_VERSION,
 };
 pub use engine::{CompareContext, CompareOptions, ComparisonEngine};
 pub use error::CompareError;

@@ -1,13 +1,15 @@
 use std::io::Read;
 
 use artifactdiff_core::{
-    Artifact, ArtifactPath, BudgetExceeded, ByteRange, Comparator, CompareContext, CompareError,
-    DiffDetail, DiffKind, DiffNode, Format,
+    bytes_to_hex, Artifact, ArtifactPath, BudgetExceeded, ByteDiffPreview, ByteRange, Comparator,
+    CompareContext, CompareError, DiffDetail, DiffKind, DiffNode, Format,
 };
 
 const PREFERRED_CHUNK_SIZE: usize = 64 * 1024;
 const MIN_CHUNK_SIZE: usize = 4 * 1024;
 pub const MAX_DIFF_RANGES: usize = 64;
+pub const MAX_PREVIEW_RANGES: usize = 8;
+pub const MAX_PREVIEW_BYTES: usize = 64;
 
 /// Streaming byte-level comparator producing BLAKE3 digests, first-difference
 /// offset, and bounded differing byte ranges.
@@ -58,6 +60,7 @@ impl Comparator for RawComparator {
         let mut first_diff_offset: Option<u64> = None;
         let mut ranges: Vec<ByteRange> = Vec::new();
         let mut ranges_truncated = false;
+        let mut previews: Vec<ByteDiffPreview> = Vec::new();
         let mut any_diff = false;
 
         loop {
@@ -96,6 +99,7 @@ impl Comparator for RawComparator {
                     &mut first_diff_offset,
                     &mut ranges,
                     &mut ranges_truncated,
+                    &mut previews,
                 );
             }
 
@@ -106,6 +110,20 @@ impl Comparator for RawComparator {
                 if first_diff_offset.is_none() {
                     first_diff_offset = Some(diff_start);
                 }
+                push_preview(
+                    &mut previews,
+                    diff_start,
+                    if left_n > common {
+                        &left_buf[common..left_n]
+                    } else {
+                        &[]
+                    },
+                    if right_n > common {
+                        &right_buf[common..right_n]
+                    } else {
+                        &[]
+                    },
+                );
                 push_range(
                     &mut ranges,
                     &mut ranges_truncated,
@@ -136,6 +154,7 @@ impl Comparator for RawComparator {
             first_diff_offset,
             ranges,
             ranges_truncated,
+            previews,
         };
 
         let estimated = estimate_detail_bytes(&summary);
@@ -181,6 +200,7 @@ fn record_chunk_diffs(
     first_diff: &mut Option<u64>,
     ranges: &mut Vec<ByteRange>,
     truncated: &mut bool,
+    previews: &mut Vec<ByteDiffPreview>,
 ) {
     let mut run_start: Option<usize> = None;
     for (idx, (&lb, &rb)) in left.iter().zip(right.iter()).enumerate() {
@@ -190,6 +210,12 @@ fn record_chunk_diffs(
             }
             if run_start.is_none() {
                 run_start = Some(idx);
+                push_preview(
+                    previews,
+                    base_offset.saturating_add(idx as u64),
+                    &left[idx..],
+                    &right[idx..],
+                );
             }
         } else if let Some(start) = run_start.take() {
             push_range(
@@ -214,6 +240,34 @@ fn record_chunk_diffs(
     }
 }
 
+fn push_preview(previews: &mut Vec<ByteDiffPreview>, offset: u64, left: &[u8], right: &[u8]) {
+    if previews.len() >= MAX_PREVIEW_RANGES {
+        return;
+    }
+    let left_slice = &left[..left.len().min(MAX_PREVIEW_BYTES)];
+    let right_slice = &right[..right.len().min(MAX_PREVIEW_BYTES)];
+    previews.push(ByteDiffPreview {
+        offset,
+        left_hex: bytes_to_hex(left_slice),
+        right_hex: bytes_to_hex(right_slice),
+        left_ascii: to_ascii_preview(left_slice),
+        right_ascii: to_ascii_preview(right_slice),
+    });
+}
+
+fn to_ascii_preview(bytes: &[u8]) -> String {
+    bytes
+        .iter()
+        .map(|&b| {
+            if (0x20..=0x7e).contains(&b) {
+                b as char
+            } else {
+                '.'
+            }
+        })
+        .collect()
+}
+
 pub(crate) fn push_range(ranges: &mut Vec<ByteRange>, truncated: &mut bool, range: ByteRange) {
     if let Some(last) = ranges.last_mut() {
         if range.start <= last.end {
@@ -230,8 +284,19 @@ pub(crate) fn push_range(ranges: &mut Vec<ByteRange>, truncated: &mut bool, rang
 
 pub(crate) fn estimate_detail_bytes(detail: &DiffDetail) -> u64 {
     match detail {
-        DiffDetail::ByteSummary { ranges, .. } => {
-            192u64.saturating_add((ranges.len() as u64).saturating_mul(32))
+        DiffDetail::ByteSummary {
+            ranges, previews, ..
+        } => {
+            let preview_bytes = previews.iter().fold(0u64, |acc, p| {
+                acc.saturating_add(32)
+                    .saturating_add(p.left_hex.len() as u64)
+                    .saturating_add(p.right_hex.len() as u64)
+                    .saturating_add(p.left_ascii.len() as u64)
+                    .saturating_add(p.right_ascii.len() as u64)
+            });
+            192u64
+                .saturating_add((ranges.len() as u64).saturating_mul(32))
+                .saturating_add(preview_bytes)
         }
         DiffDetail::TextHunk { lines, .. } => lines.iter().fold(64u64, |acc, line| {
             acc.saturating_add(line.content.len() as u64)
@@ -270,6 +335,7 @@ pub(crate) fn summarize_bytes(left: &[u8], right: &[u8]) -> DiffDetail {
     let mut first_diff_offset = None;
     let mut ranges = Vec::new();
     let mut ranges_truncated = false;
+    let mut previews = Vec::new();
     let common = left.len().min(right.len());
 
     if left[..common] != right[..common] {
@@ -280,6 +346,7 @@ pub(crate) fn summarize_bytes(left: &[u8], right: &[u8]) -> DiffDetail {
             &mut first_diff_offset,
             &mut ranges,
             &mut ranges_truncated,
+            &mut previews,
         );
     }
     if left.len() != right.len() {
@@ -288,6 +355,20 @@ pub(crate) fn summarize_bytes(left: &[u8], right: &[u8]) -> DiffDetail {
         if first_diff_offset.is_none() {
             first_diff_offset = Some(start);
         }
+        push_preview(
+            &mut previews,
+            start,
+            if left.len() > common {
+                &left[common..]
+            } else {
+                &[]
+            },
+            if right.len() > common {
+                &right[common..]
+            } else {
+                &[]
+            },
+        );
         push_range(&mut ranges, &mut ranges_truncated, ByteRange { start, end });
     }
 
@@ -299,6 +380,7 @@ pub(crate) fn summarize_bytes(left: &[u8], right: &[u8]) -> DiffDetail {
         first_diff_offset,
         ranges,
         ranges_truncated,
+        previews,
     }
 }
 

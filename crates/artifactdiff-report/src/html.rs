@@ -198,6 +198,7 @@ fn render_node_html(out: &mut String, node: &DiffNode) {
                 first_diff_offset,
                 ranges,
                 ranges_truncated,
+                previews,
             } => {
                 let offset = first_diff_offset
                     .map(|o| o.to_string())
@@ -214,6 +215,22 @@ fn render_node_html(out: &mut String, node: &DiffNode) {
                     escape_html(left_blake3),
                     escape_html(right_blake3)
                 );
+                if !previews.is_empty() {
+                    out.push_str("<pre class=\"hunk\">");
+                    for preview in previews.iter().take(4) {
+                        let _ = write!(
+                            out,
+                            "<span class=\"line-del\">- @0x{:x} {}  |{}|</span><span class=\"line-ins\">+ @0x{:x} {}  |{}|</span>",
+                            preview.offset,
+                            escape_html(&preview.left_hex),
+                            escape_html(&preview.left_ascii),
+                            preview.offset,
+                            escape_html(&preview.right_hex),
+                            escape_html(&preview.right_ascii),
+                        );
+                    }
+                    out.push_str("</pre>\n");
+                }
             }
             DiffDetail::TextHunk {
                 left_start_line,
