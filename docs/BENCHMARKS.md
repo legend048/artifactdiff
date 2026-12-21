@@ -1,74 +1,61 @@
 # ArtifactDiff Benchmarks
 
-Measured end-to-end results from `benches/run_benchmarks.py` (5 trials per workload unless noted, warm OS page cache).
+Measured end-to-end results from `benches/run_benchmarks.py` (warm OS page cache).
 
-## Environment
+## v0.2.0 Linux Head-to-Head: ArtifactDiff vs Diffoscope 314 (with OS Peak RSS)
 
-- OS: `Windows-10-10.0.26300-SP0`
-- CPU: `AMD Ryzen AI 9 HX 370 w/ Radeon 890M (24 logical processors)`
-- Toolchain: `rustc 1.99.0`, `cargo 1.99.0`, release profile (`target/release/artifactdiff.exe`), VS 2019 BuildTools (`14.29.30133`)
-- Python: `3.10.11`
-- Baseline comparison: **Diffoscope was not installed on this Windows host**; no Diffoscope numbers are reported or fabricated. Run `benches/run_benchmarks.py` alongside a pinned Diffoscope version on Linux for head-to-head comparison.
-
-## Command
-
-```bash
-cargo build --release -p artifactdiff-cli
-python benches/run_benchmarks.py --trials 5
-```
-
-## Raw Measurements
-
-| Workload | Median ms | Min ms | Max ms | Exit | Complete | Peak Managed Mem (B) | Cache Hits |
-|---|---:|---:|---:|---:|---|---:|---:|
-| `identical_64m` | 112.05 | 110.37 | 397.65 | 0 | True | 131072 | 0 |
-| `changed_64m_early` | 97.49 | 95.63 | 123.73 | 1 | True | 131072 | 0 |
-| `changed_64m_late` | 97.23 | 92.93 | 112.08 | 1 | True | 131072 | 0 |
-| `tar_1000_t1` | 85.82 | 80.51 | 124.81 | 1 | True | 2130308 | 0 |
-| `tar_1000_t2` | 83.92 | 74.17 | 95.02 | 1 | True | 2130308 | 0 |
-| `tar_1000_t4` | 87.20 | 83.83 | 96.98 | 1 | True | 2128400 | 0 |
-| `tar_1000_t8` | 84.88 | 81.96 | 90.82 | 1 | True | 2128400 | 0 |
-| `zip_1000_t1` | 95.53 | 90.30 | 133.50 | 1 | True | 143340 | 0 |
-| `zip_1000_t4` | 93.83 | 91.36 | 112.70 | 1 | True | 145964 | 0 |
-| `zip_1000_t8` | 93.69 | 88.04 | 100.84 | 1 | True | 148660 | 0 |
-| `nested_targz_pruning` | 55.67 | 53.74 | 76.15 | 1 | True | 498014 | 0 |
-| `limit_gzip_1m` | 26.35 | 23.74 | 45.85 | 3 | False | 262144 | 0 |
-| `cache_tar_1000_cold` (1 trial) | 1180.99 | 1180.99 | 1180.99 | 1 | True | 2128400 | 0 |
-| `cache_tar_1000_warm` | 31.99 | 26.19 | 34.98 | 1 | True | 0 | 1 |
-
-## Observations
-
-- **Constant streaming memory:** Comparing two 64 MiB files (identical, early diff, or late diff) held managed memory at exactly `131,072` bytes (two `64 KiB` chunk buffers).
-- **Archive scaling bottleneck:** On 1,000 small entries, TAR (`84–87 ms`) and ZIP (`94–96 ms`) timings are flat across 1–8 threads because sequential archive scanning and spooling dominate runtime.
-- **Persistent cache trade-off:** Warm-cache lookup on the 1,000-entry TAR ran in `31.99 ms` (`cache_hits = 1`, `2.7×` faster than uncached `85.82 ms`, `36.9×` faster than cold cached `1180.99 ms`). However, the cold write path (`1180.99 ms`) is slow on Windows because each changed member writes an individual JSON file and triggers a shard-directory eviction scan. Replacing sharded JSON files with an indexed store (such as `redb`) is the clearest optimization target for post-v0.1.
-- **Bounded limit handling:** `limit_gzip_1m` terminated cleanly in `26.35 ms` with exit code `3` (`complete = False`) and `peak_mem = 262,144` bytes.
-- **Process RSS not measured:** The table reports ArtifactDiff's internal cooperative `peak_memory_bytes` counter, not full OS process RSS.
-
-## Linux Head-to-Head: ArtifactDiff v0.1.0 vs Diffoscope 314
-
-Measured inside `Ubuntu-24.04` WSL2 on native ext4 (3 trials per workload, 30s per-trial timeout, warm OS page cache, JSON output).
+Measured inside `Ubuntu-24.04` WSL2 on native ext4 (3 trials per workload, 30s per-trial timeout, JSON output, OS peak RSS captured per process via `os.wait4` `ru_maxrss`).
 
 - Platform: `Linux-6.18.58.1-microsoft-standard-WSL2-x86_64-with-glibc2.43`
 - CPU: `AMD Ryzen AI 9 HX 370 w/ Radeon 890M (24 logical processors)`
-- ArtifactDiff: `v0.1.0`, release build (`rustc 1.100.1`, `cargo 1.100.1`)
+- ArtifactDiff: `v0.2.0`, release build (`rustc 1.100.1`, `cargo 1.100.1`)
 - Diffoscope: `diffoscope 314` (`diffoscope-minimal` + `binutils` + `unzip`)
 
-| Workload | ArtifactDiff ms | Diffoscope 314 ms | Speedup (DS/AD) | AD Exit | DS Exit |
-|---|---:|---:|---:|---:|---:|
-| `identical_64m` | 115.97 | 267.00 | 2.30x | 0 | 0 |
-| `changed_64m_early` | 116.77 | >30000 (timeout) | n/a | 1 | timeout |
-| `changed_64m_late` | 115.58 | >30000 (timeout) | n/a | 1 | timeout |
-| `tar_1000_t8` | 65.09 | 8000.30 | 122.92x | 1 | 1 |
-| `zip_1000_t8` | 115.51 | 14640.16 | 126.75x | 1 | 1 |
-| `nested_targz_pruning` | 16.81 | 1522.95 | 90.62x | 1 | 1 |
+### Head-to-Head Comparison
+
+| Workload | ArtifactDiff ms | Diffoscope 314 ms | Speedup (DS/AD) | AD OS RSS MiB | DS OS RSS MiB | AD Exit | DS Exit |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `identical_64m` | 100.73 | 250.23 | **2.48x** | 24.67 | 28.73 | 0 | 0 |
+| `changed_64m_early` | 75.86 | >30,000 (timeout) | n/a | 24.67 | 1,587.12 | 1 | timeout |
+| `changed_64m_late` | 82.73 | >30,000 (timeout) | n/a | 24.67 | 1,590.14 | 1 | timeout |
+| `tar_1000_t8` | 57.31 | 9,012.16 | **157.25x** | 26.17 | 59.31 | 1 | 1 |
+| `zip_1000_t8` | 55.56 | 15,787.72 | **284.16x** | 26.17 | 78.90 | 1 | 1 |
+| `nested_targz_pruning` | 11.52 | 1,747.39 | **151.68x** | 26.17 | 54.45 | 1 | 1 |
+
+### Full v0.2.0 Linux Suite
+
+| Workload | Median ms | Min ms | Max ms | Exit | Complete | Managed Mem (B) | OS RSS MiB | Cache Hits |
+|---|---:|---:|---:|---:|---|---:|---:|---:|
+| `identical_64m` | 100.73 | 93.16 | 100.76 | 0 | True | 131072 | 24.67 | 0 |
+| `changed_64m_early` | 75.86 | 75.70 | 83.93 | 1 | True | 131072 | 24.67 | 0 |
+| `changed_64m_late` | 82.73 | 80.00 | 88.63 | 1 | True | 131072 | 24.67 | 0 |
+| `tar_1000_t1` | 53.80 | 48.03 | 63.39 | 1 | True | 2130308 | 25.80 | 0 |
+| `tar_1000_t2` | 59.60 | 58.43 | 60.73 | 1 | True | 2130308 | 26.17 | 0 |
+| `tar_1000_t4` | 59.53 | 57.00 | 65.57 | 1 | True | 2128400 | 26.17 | 0 |
+| `tar_1000_t8` | 57.31 | 53.04 | 67.12 | 1 | True | 2128400 | 26.17 | 0 |
+| `zip_1000_t1` | 60.23 | 58.90 | 62.73 | 1 | True | 131072 | 26.17 | 0 |
+| `zip_1000_t4` | 54.89 | 54.81 | 59.67 | 1 | True | 131072 | 26.17 | 0 |
+| `zip_1000_t8` | 55.56 | 54.19 | 56.49 | 1 | True | 131072 | 26.17 | 0 |
+| `nested_targz_pruning` | 11.52 | 11.41 | 13.84 | 1 | True | 498014 | 26.17 | 0 |
+| `limit_gzip_1m` | 13.71 | 13.58 | 14.21 | 3 | False | 262144 | 26.17 | 0 |
+| `cache_tar_1000_cold` (1 trial) | 92.17 | 92.17 | 92.17 | 1 | True | 2128400 | 26.17 | 0 |
+| `cache_tar_1000_warm` | 22.82 | 20.04 | 24.49 | 1 | True | 0 | 26.17 | 1 |
 
 Semantic disclosure:
-- On differing 64 MiB binary files (`changed_64m_early`, `changed_64m_late`), Diffoscope performs hex-dump diffing, which exceeded the 30s per-trial timeout. ArtifactDiff streams chunks to EOF and emits a bounded `ByteSummary` (BLAKE3 digests, first-diff offset, up to 64 merged byte ranges).
-- On TAR, ZIP, and nested `.tar.gz` workloads, both tools returned exit code `1` with JSON reports. Diffoscope supports a far broader set of formats and external helpers than ArtifactDiff v0.1; these measurements cover only the common subset above.
-- Reproduction command on Linux:
-  `python3 benches/run_benchmarks.py --bin ./target/release/artifactdiff --diffoscope "$(which diffoscope)" --trials 3`
+- On differing 64 MiB binary files (`changed_64m_early`, `changed_64m_late`), Diffoscope formats hex dumps, hitting the 30s timeout and peaking at ~1.59 GiB OS RSS. ArtifactDiff streams chunks to EOF and emits a bounded `ByteSummary` (BLAKE3 digests, first-diff offset, up to 64 merged byte ranges) at `24.67 MiB` OS RSS.
+- On TAR, ZIP, and nested `.tar.gz` workloads, both tools returned exit code `1` with JSON reports. Diffoscope supports a far broader set of formats and external helpers than ArtifactDiff v0.2; these measurements cover only the common subset above.
+- Parallel ZIP decompression dropped `zip_1000_t8` on Linux from `115.51 ms` (v0.1.0) to `55.56 ms` (v0.2.0, `2.08x` faster).
 
-## Criterion Microbenchmarks
+## v0.2.0 Windows `redb` Cache Comparison
+
+Measured on `Windows-10-10.0.26300-SP0`, `rustc 1.99.0` release build (`3` trials):
+
+| Workload | v0.1.0 (sharded JSON) | v0.2.0 (batched `redb`) | Change |
+|---|---:|---:|---:|
+| `cache_tar_1000_cold` (1 trial) | 1,180.99 ms | 133.96 ms | **8.8x faster** |
+| `cache_tar_1000_warm` | 31.99 ms | 36.00 ms | ~parity (`cache_hits=1`, `peak_mem=0`) |
+
+## Criterion Microbenchmarks (v0.1.0 baseline)
 
 Command:
 
@@ -76,7 +63,7 @@ Command:
 cargo bench -p artifactdiff-formats
 ```
 
-Measured with `criterion 0.5.1` (100 samples, optimized bench profile, same host and toolchain):
+Measured with `criterion 0.5.1` (100 samples, optimized bench profile, Windows host):
 
 | Benchmark | Lower | Estimate | Upper |
 |---|---:|---:|---:|
@@ -87,4 +74,11 @@ Measured with `criterion 0.5.1` (100 samples, optimized bench profile, same host
 | `format_detect_sample` (6 samples) | 543.24 ns | 557.01 ns | 570.69 ns |
 | `spool_64k_in_memory` | 25.740 µs | 25.979 µs | 26.233 µs |
 
-Note: `raw_identical_1m`, `raw_diff_1m_early`, and `raw_diff_1m_late` have nearly identical times (~1.48–1.51 ms) because `RawComparator` always streams both inputs to EOF to compute full BLAKE3 digests even when a difference is found early.
+Note: `raw_identical_1m`, `raw_diff_1m_early`, and `raw_diff_1m_late` have nearly identical times because `RawComparator` always streams both inputs to EOF to compute full BLAKE3 digests even when a difference is found early.
+
+## Reproduction
+
+```bash
+cargo build --release -p artifactdiff-cli
+python3 benches/run_benchmarks.py --bin ./target/release/artifactdiff --diffoscope "$(which diffoscope)" --trials 3 --timeout 30
+```

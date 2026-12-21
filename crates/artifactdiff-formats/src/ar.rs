@@ -295,12 +295,6 @@ fn compare_ar_member(
 }
 
 fn detect_unsupported_codec(prefix: &[u8]) -> Option<&'static str> {
-    if prefix.len() >= 6 && &prefix[..6] == b"\xfd7zXZ\x00" {
-        return Some("xz");
-    }
-    if prefix.len() >= 4 && &prefix[..4] == b"\x28\xb5\x2f\xfd" {
-        return Some("zstd");
-    }
     if prefix.len() >= 3 && &prefix[..3] == b"BZh" {
         return Some("bzip2");
     }

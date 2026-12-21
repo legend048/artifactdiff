@@ -157,7 +157,7 @@ impl Comparator for ZipComparator {
         all_keys.sort();
         all_keys.dedup();
 
-        let mut pending_tasks: Vec<ZipCompareTask> = Vec::new();
+        let mut matched: Vec<(PathSegment, ZipMemberMeta, ZipMemberMeta)> = Vec::new();
         for key in all_keys {
             if let Err(exceeded) = ctx.budget.check_deadline() {
                 node.kind = DiffKind::Incomplete;
@@ -180,23 +180,78 @@ impl Comparator for ZipComparator {
                         .push(DiffNode::new(entry_path, DiffKind::Added));
                 }
                 (Some(lm), Some(rm)) => {
-                    match prepare_zip_entry(&mut left_arch, &mut right_arch, lm, rm, &seg, ctx)? {
-                        ZipEntryPrep::Done(Some(c)) => node.children.push(c),
-                        ZipEntryPrep::Done(None) => {}
-                        ZipEntryPrep::Task(task) => pending_tasks.push(task),
-                    }
+                    matched.push((seg, lm.clone(), rm.clone()));
                 }
                 (None, None) => {}
             }
         }
 
-        let task_results = ctx
-            .scheduler
-            .map_parallel(&ctx.budget, pending_tasks, |task| {
-                execute_zip_task(task, ctx)
+        let worker_count = ctx.scheduler.workers().min(matched.len().max(1));
+        if worker_count <= 1 || matched.len() <= 1 {
+            for (seg, lm, rm) in &matched {
+                match prepare_zip_entry(&mut left_arch, &mut right_arch, lm, rm, seg, ctx)? {
+                    ZipEntryPrep::Done(Some(c)) => node.children.push(c),
+                    ZipEntryPrep::Done(None) => {}
+                    ZipEntryPrep::Task(task) => {
+                        if let Some(c) = execute_zip_task(task, ctx)? {
+                            node.children.push(c);
+                        }
+                    }
+                }
+            }
+        } else {
+            // Drop parent handles before opening independent per-worker handles.
+            drop(left_arch);
+            drop(right_arch);
+
+            let chunk_size = matched.len().div_ceil(worker_count);
+            let mut chunks: Vec<Vec<(PathSegment, ZipMemberMeta, ZipMemberMeta)>> = Vec::new();
+            let mut iter = matched.into_iter();
+            loop {
+                let batch: Vec<_> = iter.by_ref().take(chunk_size).collect();
+                if batch.is_empty() {
+                    break;
+                }
+                chunks.push(batch);
+            }
+
+            let chunk_results = ctx.scheduler.map_parallel(&ctx.budget, chunks, |chunk| {
+                let lr = left.open_read_seek()?;
+                let rr = right.open_read_seek()?;
+                let mut l_arch = ZipArchive::new(lr)
+                    .map_err(|e| CompareError::Format(format!("failed to reopen left ZIP: {e}")))?;
+                let mut r_arch = ZipArchive::new(rr).map_err(|e| {
+                    CompareError::Format(format!("failed to reopen right ZIP: {e}"))
+                })?;
+                let mut local_nodes = Vec::new();
+                for (seg, lm, rm) in &chunk {
+                    if let Err(exceeded) = ctx.budget.check_deadline() {
+                        let mut inc = DiffNode::new(
+                            ArtifactPath {
+                                segments: vec![seg.clone()],
+                            },
+                            DiffKind::Incomplete,
+                        );
+                        inc.details.push(DiffDetail::LimitExceeded(exceeded));
+                        local_nodes.push(inc);
+                        break;
+                    }
+                    match prepare_zip_entry(&mut l_arch, &mut r_arch, lm, rm, seg, ctx)? {
+                        ZipEntryPrep::Done(Some(c)) => local_nodes.push(c),
+                        ZipEntryPrep::Done(None) => {}
+                        ZipEntryPrep::Task(task) => {
+                            if let Some(c) = execute_zip_task(task, ctx)? {
+                                local_nodes.push(c);
+                            }
+                        }
+                    }
+                }
+                Ok(local_nodes)
             })?;
-        for child in task_results.into_iter().flatten() {
-            node.children.push(child);
+
+            for batch in chunk_results {
+                node.children.extend(batch);
+            }
         }
 
         node.kind = finalize_container_kind(&node, order_changed);

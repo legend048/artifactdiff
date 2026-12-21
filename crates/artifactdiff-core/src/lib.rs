@@ -34,6 +34,6 @@ pub use error::CompareError;
 pub use path::{bytes_to_hex, escape_bytes, os_str_bytes, ArtifactPath, PathSegment};
 pub use scheduler::Scheduler;
 pub use spool::{
-    spool_reader_bounded, ManagedBytes, ReadSeek, SpoolResult, SpooledData, SpooledFile,
-    DEFAULT_IN_MEMORY_SPOOL_LIMIT,
+    spool_reader_bounded, BoundedSpoolWriter, ManagedBytes, ReadSeek, SpoolResult, SpooledData,
+    SpooledFile, DEFAULT_IN_MEMORY_SPOOL_LIMIT,
 };

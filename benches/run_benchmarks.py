@@ -65,17 +65,51 @@ def make_nested_targz(path: Path, entry_count: int, variant: str) -> None:
             gz.write(raw.getvalue())
 
 
+def _wait_with_rusage(cmd: list[str], timeout: float | None = None) -> tuple[int | None, float, bool, int | None]:
+    """Run cmd and return (exit_code, wall_ms, timed_out, peak_rss_kib)."""
+    t0 = time.perf_counter()
+    if os.name == "posix" and hasattr(os, "wait4"):
+        proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        deadline = t0 + timeout if timeout is not None else None
+        while True:
+            pid, status, rusage = os.wait4(proc.pid, os.WNOHANG)
+            if pid == proc.pid:
+                wall_ms = (time.perf_counter() - t0) * 1000.0
+                exit_code = os.waitstatus_to_exitcode(status)
+                # On Linux ru_maxrss is in KiB.
+                return exit_code, wall_ms, False, int(rusage.ru_maxrss)
+            if deadline is not None and time.perf_counter() >= deadline:
+                proc.kill()
+                try:
+                    _, _, rusage = os.wait4(proc.pid, 0)
+                    rss = int(rusage.ru_maxrss)
+                except ChildProcessError:
+                    rss = None
+                return None, timeout * 1000.0, True, rss
+            time.sleep(0.002)
+    try:
+        proc = subprocess.run(
+            cmd,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=timeout,
+            check=False,
+        )
+        return proc.returncode, (time.perf_counter() - t0) * 1000.0, False, None
+    except subprocess.TimeoutExpired:
+        return None, (timeout or 0.0) * 1000.0, True, None
+
+
 def run_trial(binary: str, left: Path, right: Path, extra_args: list[str], report_path: Path) -> dict:
     cmd = [binary, str(left), str(right), "--stats", "--json", str(report_path), *extra_args]
-    t0 = time.perf_counter()
-    proc = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
-    wall_ms = (time.perf_counter() - t0) * 1000.0
+    exit_code, wall_ms, _, peak_rss_kib = _wait_with_rusage(cmd)
     report = json.loads(report_path.read_text(encoding="utf-8"))
     stats = report.get("stats", {})
     return {
-        "exit_code": proc.returncode,
+        "exit_code": exit_code,
         "complete": report.get("complete"),
         "wall_ms": wall_ms,
+        "peak_rss_kib": peak_rss_kib,
         "elapsed_ms": stats.get("elapsed_ms", 0),
         "bytes_read": stats.get("bytes_read", 0),
         "expanded_bytes": stats.get("expanded_bytes", 0),
@@ -88,6 +122,7 @@ def run_trial(binary: str, left: Path, right: Path, extra_args: list[str], repor
 
 def summarize(name: str, trials: list[dict]) -> dict:
     walls = [t["wall_ms"] for t in trials]
+    rss_vals = [t["peak_rss_kib"] for t in trials if t["peak_rss_kib"] is not None]
     last = trials[-1]
     return {
         "workload": name,
@@ -95,6 +130,7 @@ def summarize(name: str, trials: list[dict]) -> dict:
         "median_wall_ms": round(statistics.median(walls), 2),
         "min_wall_ms": round(min(walls), 2),
         "max_wall_ms": round(max(walls), 2),
+        "peak_rss_mib": round(max(rss_vals) / 1024.0, 2) if rss_vals else None,
         "exit_code": last["exit_code"],
         "complete": last["complete"],
         "bytes_read": last["bytes_read"],
@@ -110,26 +146,13 @@ def run_diffoscope_trial(
     diffoscope: str, left: Path, right: Path, report_path: Path, timeout: float
 ) -> dict:
     cmd = [diffoscope, "--json", str(report_path), str(left), str(right)]
-    t0 = time.perf_counter()
-    try:
-        proc = subprocess.run(
-            cmd,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=timeout,
-            check=False,
-        )
-        return {
-            "exit_code": proc.returncode,
-            "wall_ms": (time.perf_counter() - t0) * 1000.0,
-            "timed_out": False,
-        }
-    except subprocess.TimeoutExpired:
-        return {
-            "exit_code": None,
-            "wall_ms": timeout * 1000.0,
-            "timed_out": True,
-        }
+    exit_code, wall_ms, timed_out, peak_rss_kib = _wait_with_rusage(cmd, timeout=timeout)
+    return {
+        "exit_code": exit_code,
+        "wall_ms": wall_ms,
+        "timed_out": timed_out,
+        "peak_rss_kib": peak_rss_kib,
+    }
 
 
 def get_diffoscope_version(diffoscope: str) -> str:
@@ -258,12 +281,17 @@ def main() -> int:
                 ]
                 timed_out = any(t["timed_out"] for t in ds_trials)
                 ad_median = by_name[name]["median_wall_ms"]
+                ad_rss = by_name[name]["peak_rss_mib"]
+                ds_rss_vals = [t["peak_rss_kib"] for t in ds_trials if t["peak_rss_kib"] is not None]
+                ds_rss = round(max(ds_rss_vals) / 1024.0, 2) if ds_rss_vals else None
                 if timed_out:
                     comparisons.append(
                         {
                             "workload": name,
                             "artifactdiff_median_ms": ad_median,
                             "diffoscope_median_ms": None,
+                            "artifactdiff_rss_mib": ad_rss,
+                            "diffoscope_rss_mib": ds_rss,
                             "diffoscope_exit_code": "timeout",
                             "speedup_ratio": None,
                             "timeout_ms": round(args.timeout * 1000.0),
@@ -277,6 +305,8 @@ def main() -> int:
                             "workload": name,
                             "artifactdiff_median_ms": ad_median,
                             "diffoscope_median_ms": ds_median,
+                            "artifactdiff_rss_mib": ad_rss,
+                            "diffoscope_rss_mib": ds_rss,
                             "diffoscope_exit_code": ds_trials[-1]["exit_code"],
                             "speedup_ratio": ratio,
                         }
@@ -306,17 +336,18 @@ def main() -> int:
         Path(args.json_out).write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
 
     print(f"Platform: {payload['platform']}")
-    print("| Workload | Median ms | Min ms | Max ms | Exit | Complete | Peak Mem B | Cache Hits |")
-    print("|---|---:|---:|---:|---:|---|---:|---:|")
+    print("| Workload | Median ms | Min ms | Max ms | Exit | Complete | Peak Mem B | OS RSS MiB | Cache Hits |")
+    print("|---|---:|---:|---:|---:|---|---:|---:|---:|")
     for r in results:
+        rss_str = f"{r['peak_rss_mib']:.2f}" if r["peak_rss_mib"] is not None else "n/a"
         print(
             f"| {r['workload']} | {r['median_wall_ms']} | {r['min_wall_ms']} | {r['max_wall_ms']} | "
-            f"{r['exit_code']} | {r['complete']} | {r['peak_memory_bytes']} | {r['cache_hits']} |"
+            f"{r['exit_code']} | {r['complete']} | {r['peak_memory_bytes']} | {rss_str} | {r['cache_hits']} |"
         )
     if comparisons:
         print(f"\nDiffoscope version: {diffoscope_version}")
-        print("| Workload | ArtifactDiff ms | Diffoscope ms | Ratio (DS/AD) | DS Exit |")
-        print("|---|---:|---:|---:|---:|")
+        print("| Workload | ArtifactDiff ms | Diffoscope ms | Ratio (DS/AD) | AD RSS MiB | DS RSS MiB | DS Exit |")
+        print("|---|---:|---:|---:|---:|---:|---:|")
         for c in comparisons:
             if c["diffoscope_median_ms"] is None:
                 ds_str = f">{c['timeout_ms']} (timeout)"
@@ -324,9 +355,11 @@ def main() -> int:
             else:
                 ds_str = f"{c['diffoscope_median_ms']:.2f}"
                 ratio_str = f"{c['speedup_ratio']}x" if c["speedup_ratio"] is not None else "n/a"
+            ad_rss_str = f"{c['artifactdiff_rss_mib']:.2f}" if c["artifactdiff_rss_mib"] is not None else "n/a"
+            ds_rss_str = f"{c['diffoscope_rss_mib']:.2f}" if c["diffoscope_rss_mib"] is not None else "n/a"
             print(
                 f"| {c['workload']} | {c['artifactdiff_median_ms']} | {ds_str} | "
-                f"{ratio_str} | {c['diffoscope_exit_code']} |"
+                f"{ratio_str} | {ad_rss_str} | {ds_rss_str} | {c['diffoscope_exit_code']} |"
             )
     return 0
 

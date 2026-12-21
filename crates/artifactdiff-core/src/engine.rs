@@ -1,6 +1,6 @@
 use std::io::Read;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use crate::artifact::{Artifact, FileKind};
 use crate::budget::{BudgetConfig, BudgetTracker};
@@ -42,6 +42,8 @@ impl Default for CompareOptions {
     }
 }
 
+type PendingCacheWrites = Arc<Mutex<Vec<(PersistentCacheKey, DiffNode, u64)>>>;
+
 /// Execution context passed to comparators.
 #[derive(Debug, Clone)]
 pub struct CompareContext {
@@ -52,6 +54,7 @@ pub struct CompareContext {
     pub scheduler: Arc<Scheduler>,
     pub dedup_cache: Arc<RunDedupCache>,
     pub persistent_cache: Option<Arc<PersistentCache>>,
+    pub pending_cache_writes: Option<PendingCacheWrites>,
     pub semantic_options_digest: String,
 }
 
@@ -66,6 +69,7 @@ impl CompareContext {
             scheduler: Arc::clone(&self.scheduler),
             dedup_cache: Arc::clone(&self.dedup_cache),
             persistent_cache: self.persistent_cache.clone(),
+            pending_cache_writes: self.pending_cache_writes.clone(),
             semantic_options_digest: self.semantic_options_digest.clone(),
         }
     }
@@ -163,8 +167,12 @@ impl CompareContext {
                 if !node.has_incomplete() {
                     let est = estimate_node_report_bytes(&node);
                     child_ctx.dedup_cache.insert(key, &node, est);
-                    if let (Some(pcache), Some(pk)) = (&child_ctx.persistent_cache, pkey) {
-                        pcache.put(pk, &node, est);
+                    if let (Some(pending), Some(pk)) = (&child_ctx.pending_cache_writes, pkey) {
+                        pending.lock().unwrap_or_else(|e| e.into_inner()).push((
+                            pk,
+                            node.clone(),
+                            est,
+                        ));
                     }
                 }
                 node.path = node_path;
@@ -215,6 +223,9 @@ impl ComparisonEngine {
             .persistent_cache
             .as_ref()
             .map(|cfg| Arc::new(PersistentCache::open(cfg)));
+        let pending_cache_writes = persistent_cache
+            .as_ref()
+            .map(|_| Arc::new(Mutex::new(Vec::new())));
         let options_digest = semantic_options_digest(
             options.shallow,
             options.budget.max_text_bytes,
@@ -228,7 +239,8 @@ impl ComparisonEngine {
             registry: Arc::clone(&self.registry),
             scheduler,
             dedup_cache,
-            persistent_cache,
+            persistent_cache: persistent_cache.clone(),
+            pending_cache_writes: pending_cache_writes.clone(),
             semantic_options_digest: options_digest,
         };
 
@@ -244,6 +256,14 @@ impl ComparisonEngine {
             compare_node_with_ctx(left, right, &ctx, ArtifactPath::root())?
         };
         root.canonical_sort();
+
+        // Flush all completed persistent cache entries in one batched redb transaction.
+        if let (Some(pcache), Some(pending)) = (persistent_cache, pending_cache_writes) {
+            let batch = std::mem::take(&mut *pending.lock().unwrap_or_else(|e| e.into_inner()));
+            if !batch.is_empty() {
+                pcache.put_batch(batch);
+            }
+        }
 
         collect_diagnostics(&root, &mut diagnostics);
         diagnostics.sort();
@@ -324,7 +344,14 @@ fn compare_root_with_persistent_cache(
     let node = compare_node_with_ctx(left, right, ctx, ArtifactPath::root())?;
     if !node.has_incomplete() {
         let est = estimate_node_report_bytes(&node);
-        pcache.put(pkey, &node, est);
+        if let Some(pending) = &ctx.pending_cache_writes {
+            pending
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push((pkey, node.clone(), est));
+        } else {
+            pcache.put(pkey, &node, est);
+        }
     }
     Ok(node)
 }

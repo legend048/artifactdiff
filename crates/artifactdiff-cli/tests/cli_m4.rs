@@ -524,14 +524,14 @@ fn deb_package_recurses_into_data_targz_and_diffs_elf() {
 fn deb_reports_unsupported_codec_and_malformed_ar() {
     let dir = tempdir().unwrap();
 
-    // Unsupported zstd member inside .deb.
+    // Unsupported bzip2 member inside .deb (xz and zstd are natively supported in v0.2).
     let deb_l = build_deb(&[
         ("debian-binary", b"2.0\n"),
-        ("data.tar.zst", b"\x28\xb5\x2f\xfdpayload-1"),
+        ("data.tar.bz2", b"BZh9payload-1"),
     ]);
     let deb_r = build_deb(&[
         ("debian-binary", b"2.0\n"),
-        ("data.tar.zst", b"\x28\xb5\x2f\xfdpayload-2"),
+        ("data.tar.bz2", b"BZh9payload-2"),
     ]);
     let a = dir.path().join("z_1.deb");
     let b = dir.path().join("z_2.deb");

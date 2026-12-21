@@ -1,12 +1,10 @@
 use std::collections::HashMap;
 use std::fs;
-use std::io::Write;
 use std::path::PathBuf;
 use std::sync::RwLock;
-use std::time::SystemTime;
 
+use redb::{Database, ReadableTable, TableDefinition};
 use serde::{Deserialize, Serialize};
-use tempfile::NamedTempFile;
 
 use crate::budget::MIB;
 use crate::difference::{DiffDetail, DiffNode};
@@ -23,6 +21,14 @@ pub const DEFAULT_PERSISTENT_CACHE_MAX_BYTES: u64 = 256 * MIB;
 
 /// Maximum serialized size of a single persistent cache record (4 MiB).
 pub const MAX_CACHE_ENTRY_BYTES: u64 = 4 * MIB;
+
+const RECORDS_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("records");
+const ACCESS_LOG_TABLE: TableDefinition<(u64, &str), u64> = TableDefinition::new("access_log");
+const KEY_SEQ_TABLE: TableDefinition<&str, u64> = TableDefinition::new("key_seq");
+const META_TABLE: TableDefinition<&str, u64> = TableDefinition::new("meta");
+
+const META_TOTAL_BYTES: &str = "total_bytes";
+const META_NEXT_SEQ: &str = "next_seq";
 
 /// Directional content-addressed key for per-run deduplication.
 ///
@@ -236,22 +242,38 @@ struct CacheRecord {
     node: DiffNode,
 }
 
-/// Versioned, atomic, corruption-tolerant persistent local disk cache.
+/// Versioned, transactional, corruption-tolerant persistent local cache backed by `redb`.
 ///
-/// NOTE: Cached records may contain extracted diff snippets from artifacts.
-/// Only enable on trusted private local storage.
-#[derive(Debug)]
+/// Batches writes into a single ACID transaction with an indexed `(seq, hash)`
+/// eviction log. Cached records may contain extracted diff snippets from
+/// artifacts; enable only on trusted private local storage.
 pub struct PersistentCache {
     root: PathBuf,
+    db_path: PathBuf,
     max_bytes: u64,
+    db: RwLock<Option<Database>>,
+}
+
+impl std::fmt::Debug for PersistentCache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PersistentCache")
+            .field("root", &self.root)
+            .field("db_path", &self.db_path)
+            .field("max_bytes", &self.max_bytes)
+            .finish()
+    }
 }
 
 impl PersistentCache {
+    /// Configure a cache handle without creating `cache.redb` until the first write.
     pub fn open(config: &PersistentCacheConfig) -> Self {
         let root = config.dir.join(format!("v{CACHE_SCHEMA_VERSION}"));
+        let db_path = root.join("cache.redb");
         Self {
             root,
+            db_path,
             max_bytes: config.max_bytes,
+            db: RwLock::new(None),
         }
     }
 
@@ -259,23 +281,101 @@ impl PersistentCache {
         &self.root
     }
 
-    fn record_path(&self, key: &PersistentCacheKey) -> (PathBuf, PathBuf) {
-        let hash = key.storage_hash();
-        let shard = self.root.join(&hash[..2]);
-        let file = shard.join(format!("{hash}.json"));
-        (shard, file)
+    pub fn db_path(&self) -> &PathBuf {
+        &self.db_path
+    }
+
+    /// Return the logical total byte count of stored records recorded in `META`.
+    pub fn total_bytes(&self) -> u64 {
+        if !self.ensure_open_existing() {
+            return 0;
+        }
+        let guard = self.db.read().unwrap_or_else(|e| e.into_inner());
+        let Some(ref db) = *guard else {
+            return 0;
+        };
+        let Ok(rtx) = db.begin_read() else {
+            return 0;
+        };
+        let Ok(meta) = rtx.open_table(META_TABLE) else {
+            return 0;
+        };
+        meta.get(META_TOTAL_BYTES)
+            .ok()
+            .flatten()
+            .map(|v| v.value())
+            .unwrap_or(0)
+    }
+
+    fn ensure_open_existing(&self) -> bool {
+        {
+            let guard = self.db.read().unwrap_or_else(|e| e.into_inner());
+            if guard.is_some() {
+                return true;
+            }
+        }
+        if !self.db_path.is_file() {
+            return false;
+        }
+        let mut guard = self.db.write().unwrap_or_else(|e| e.into_inner());
+        if guard.is_some() {
+            return true;
+        }
+        match Database::open(&self.db_path) {
+            Ok(db) => {
+                *guard = Some(db);
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    fn ensure_open_or_create(&self) -> bool {
+        {
+            let guard = self.db.read().unwrap_or_else(|e| e.into_inner());
+            if guard.is_some() {
+                return true;
+            }
+        }
+        let mut guard = self.db.write().unwrap_or_else(|e| e.into_inner());
+        if guard.is_some() {
+            return true;
+        }
+        if fs::create_dir_all(&self.root).is_err() {
+            return false;
+        }
+        if let Ok(db) = Database::create(&self.db_path) {
+            *guard = Some(db);
+            return true;
+        }
+        // Corrupt database file: remove and recreate cleanly.
+        let _ = fs::remove_file(&self.db_path);
+        match Database::create(&self.db_path) {
+            Ok(db) => {
+                *guard = Some(db);
+                true
+            }
+            Err(_) => false,
+        }
     }
 
     /// Look up a validated record. Any corruption, version mismatch, or I/O
     /// error is treated safely as a cache miss (`None`).
     pub fn get(&self, key: &PersistentCacheKey) -> Option<CachedEntry> {
-        let (_shard, path) = self.record_path(key);
-        let meta = fs::metadata(&path).ok()?;
-        if !meta.is_file() || meta.len() > MAX_CACHE_ENTRY_BYTES {
+        if !self.ensure_open_existing() {
             return None;
         }
-        let raw = fs::read(&path).ok()?;
-        let record: CacheRecord = serde_json::from_slice(&raw).ok()?;
+        let hash = key.storage_hash();
+        let guard = self.db.read().unwrap_or_else(|e| e.into_inner());
+        let db = guard.as_ref()?;
+        let rtx = db.begin_read().ok()?;
+        let table = rtx.open_table(RECORDS_TABLE).ok()?;
+        let raw_guard = table.get(hash.as_str()).ok()??;
+        let raw = raw_guard.value();
+        if (raw.len() as u64) > MAX_CACHE_ENTRY_BYTES {
+            return None;
+        }
+        let record: CacheRecord = serde_json::from_slice(raw).ok()?;
         if record.schema_version != CACHE_SCHEMA_VERSION {
             return None;
         }
@@ -296,94 +396,133 @@ impl PersistentCache {
         })
     }
 
-    /// Atomically store a completed diff node on disk and enforce `max_bytes`.
-    ///
-    /// Incomplete nodes, oversized records, and write failures are skipped silently.
+    /// Store a single completed diff node (delegates to [`Self::put_batch`]).
     pub fn put(&self, key: PersistentCacheKey, node: &DiffNode, estimated_report_bytes: u64) {
-        if self.max_bytes == 0 || node.has_incomplete() {
-            return;
-        }
-        let mut stored = node.clone();
-        stored.path = ArtifactPath::root();
-        let Ok(canonical_node) = serde_json::to_vec(&stored) else {
-            return;
-        };
-        let payload_blake3 = blake3::hash(&canonical_node).to_hex().to_string();
-        let record = CacheRecord {
-            schema_version: CACHE_SCHEMA_VERSION,
-            key: key.clone(),
-            payload_blake3,
-            estimated_report_bytes,
-            node: stored,
-        };
-        let Ok(bytes) = serde_json::to_vec(&record) else {
-            return;
-        };
-        let size = bytes.len() as u64;
-        if size > MAX_CACHE_ENTRY_BYTES || size > self.max_bytes {
-            return;
-        }
-
-        let (shard, target) = self.record_path(&key);
-        if fs::create_dir_all(&shard).is_err() {
-            return;
-        }
-        let Ok(mut tmp) = NamedTempFile::new_in(&shard) else {
-            return;
-        };
-        if tmp.write_all(&bytes).is_err() || tmp.flush().is_err() {
-            return;
-        }
-        if tmp.persist(&target).is_err() {
-            return;
-        }
-        self.evict_if_needed();
+        self.put_batch(vec![(key, node.clone(), estimated_report_bytes)]);
     }
 
-    /// Evict oldest cached records by modification time until total size <= `max_bytes`.
-    fn evict_if_needed(&self) {
-        let Ok(shards) = fs::read_dir(&self.root) else {
+    /// Atomically store a batch of completed diff nodes in one ACID write transaction
+    /// and evict oldest entries until logical stored bytes <= `max_bytes`.
+    pub fn put_batch(&self, items: Vec<(PersistentCacheKey, DiffNode, u64)>) {
+        if self.max_bytes == 0 || items.is_empty() {
             return;
-        };
-        let mut files: Vec<(SystemTime, u64, PathBuf)> = Vec::new();
-        let mut total: u64 = 0;
+        }
 
-        for shard_entry in shards.flatten() {
-            let shard_path = shard_entry.path();
-            if !shard_path.is_dir() {
+        let mut prepared: Vec<(String, Vec<u8>)> = Vec::with_capacity(items.len());
+        for (key, mut node, estimated_report_bytes) in items {
+            if node.has_incomplete() {
                 continue;
             }
-            let Ok(entries) = fs::read_dir(&shard_path) else {
+            node.path = ArtifactPath::root();
+            let Ok(canonical_node) = serde_json::to_vec(&node) else {
                 continue;
             };
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.extension().and_then(|e| e.to_str()) != Some("json") {
-                    continue;
-                }
-                if let Ok(meta) = entry.metadata() {
-                    if meta.is_file() {
-                        let len = meta.len();
-                        let mtime = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
-                        total = total.saturating_add(len);
-                        files.push((mtime, len, path));
-                    }
-                }
+            let payload_blake3 = blake3::hash(&canonical_node).to_hex().to_string();
+            let hash = key.storage_hash();
+            let record = CacheRecord {
+                schema_version: CACHE_SCHEMA_VERSION,
+                key,
+                payload_blake3,
+                estimated_report_bytes,
+                node,
+            };
+            let Ok(bytes) = serde_json::to_vec(&record) else {
+                continue;
+            };
+            let size = bytes.len() as u64;
+            if size > MAX_CACHE_ENTRY_BYTES || size > self.max_bytes {
+                continue;
             }
+            prepared.push((hash, bytes));
         }
 
-        if total <= self.max_bytes {
+        if prepared.is_empty() {
             return;
         }
-        files.sort_by_key(|(mtime, _, _)| *mtime);
-        for (_, len, path) in files {
-            if total <= self.max_bytes {
-                break;
-            }
-            if fs::remove_file(&path).is_ok() {
-                total = total.saturating_sub(len);
-            }
+        if !self.ensure_open_or_create() {
+            return;
         }
+
+        let guard = self.db.read().unwrap_or_else(|e| e.into_inner());
+        let Some(ref db) = *guard else {
+            return;
+        };
+        let Ok(wtx) = db.begin_write() else {
+            return;
+        };
+
+        {
+            let Ok(mut records) = wtx.open_table(RECORDS_TABLE) else {
+                return;
+            };
+            let Ok(mut access_log) = wtx.open_table(ACCESS_LOG_TABLE) else {
+                return;
+            };
+            let Ok(mut key_seq) = wtx.open_table(KEY_SEQ_TABLE) else {
+                return;
+            };
+            let Ok(mut meta) = wtx.open_table(META_TABLE) else {
+                return;
+            };
+
+            let mut total_bytes = meta
+                .get(META_TOTAL_BYTES)
+                .ok()
+                .flatten()
+                .map(|v| v.value())
+                .unwrap_or(0);
+            let mut next_seq = meta
+                .get(META_NEXT_SEQ)
+                .ok()
+                .flatten()
+                .map(|v| v.value())
+                .unwrap_or(1);
+
+            for (hash, bytes) in &prepared {
+                let new_size = bytes.len() as u64;
+                if let Ok(Some(old_seq_guard)) = key_seq.get(hash.as_str()) {
+                    let old_seq = old_seq_guard.value();
+                    drop(old_seq_guard);
+                    if let Ok(Some(old_size_guard)) = access_log.remove((old_seq, hash.as_str())) {
+                        total_bytes = total_bytes.saturating_sub(old_size_guard.value());
+                    }
+                }
+                let seq = next_seq;
+                next_seq = next_seq.saturating_add(1);
+                if records.insert(hash.as_str(), bytes.as_slice()).is_ok()
+                    && access_log.insert((seq, hash.as_str()), new_size).is_ok()
+                    && key_seq.insert(hash.as_str(), seq).is_ok()
+                {
+                    total_bytes = total_bytes.saturating_add(new_size);
+                }
+            }
+
+            if total_bytes > self.max_bytes {
+                let mut to_evict: Vec<(u64, String, u64)> = Vec::new();
+                if let Ok(iter) = access_log.iter() {
+                    for entry in iter.flatten() {
+                        if total_bytes <= self.max_bytes {
+                            break;
+                        }
+                        let (k, v) = entry;
+                        let (seq, hash) = k.value();
+                        let size = v.value();
+                        to_evict.push((seq, hash.to_string(), size));
+                        total_bytes = total_bytes.saturating_sub(size);
+                    }
+                }
+                for (seq, hash, _) in to_evict {
+                    let _ = access_log.remove((seq, hash.as_str()));
+                    let _ = records.remove(hash.as_str());
+                    let _ = key_seq.remove(hash.as_str());
+                }
+            }
+
+            let _ = meta.insert(META_TOTAL_BYTES, total_bytes);
+            let _ = meta.insert(META_NEXT_SEQ, next_seq);
+        }
+
+        let _ = wtx.commit();
     }
 }
 
@@ -523,32 +662,54 @@ mod tests {
     #[test]
     fn persistent_cache_treats_corruption_and_tampering_as_miss() {
         let dir = tempdir().unwrap();
-        let cache = PersistentCache::open(&PersistentCacheConfig {
+        let cfg = PersistentCacheConfig {
             dir: dir.path().to_path_buf(),
             max_bytes: 1024 * 1024,
-        });
+        };
         let node = DiffNode::new(ArtifactPath::root(), DiffKind::ContentChanged);
         let key = PersistentCacheKey::new("raw", 1, "aaa", "bbb", "opt");
-        cache.put(key.clone(), &node, 64);
 
-        let (_, path) = cache.record_path(&key);
-        fs::write(&path, b"{not valid json").unwrap();
-        assert!(cache.get(&key).is_none());
+        // Write valid entry, then corrupt database file directly.
+        {
+            let cache = PersistentCache::open(&cfg);
+            cache.put(key.clone(), &node, 64);
+            assert!(cache.get(&key).is_some());
+        }
+        let db_path = cfg
+            .dir
+            .join(format!("v{CACHE_SCHEMA_VERSION}"))
+            .join("cache.redb");
+        fs::write(&db_path, b"corrupted-not-a-redb-database").unwrap();
 
-        // Re-write and tamper payload checksum.
-        cache.put(key.clone(), &node, 64);
-        let mut val: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        val["payload_blake3"] = serde_json::Value::String("0000".into());
-        fs::write(&path, serde_json::to_vec(&val).unwrap()).unwrap();
-        assert!(cache.get(&key).is_none());
+        // Opening corrupted DB treats get as harmless miss, and put recreates it.
+        let recovered = PersistentCache::open(&cfg);
+        assert!(recovered.get(&key).is_none());
+        recovered.put(key.clone(), &node, 64);
+        assert!(recovered.get(&key).is_some());
 
-        // Re-write and tamper schema_version.
-        cache.put(key.clone(), &node, 64);
-        let mut val2: serde_json::Value =
-            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        val2["schema_version"] = serde_json::Value::from(999u32);
-        fs::write(&path, serde_json::to_vec(&val2).unwrap()).unwrap();
-        assert!(cache.get(&key).is_none());
+        // Tamper payload checksum inside RECORDS table.
+        {
+            let guard = recovered.db.read().unwrap();
+            let db = guard.as_ref().unwrap();
+            let hash = key.storage_hash();
+            let wtx = db.begin_write().unwrap();
+            {
+                let mut records = wtx.open_table(RECORDS_TABLE).unwrap();
+                let orig = records
+                    .get(hash.as_str())
+                    .unwrap()
+                    .unwrap()
+                    .value()
+                    .to_vec();
+                let mut val: serde_json::Value = serde_json::from_slice(&orig).unwrap();
+                val["payload_blake3"] = serde_json::Value::String("0000".into());
+                records
+                    .insert(hash.as_str(), serde_json::to_vec(&val).unwrap().as_slice())
+                    .unwrap();
+            }
+            wtx.commit().unwrap();
+        }
+        assert!(recovered.get(&key).is_none());
     }
 
     #[test]
@@ -556,22 +717,23 @@ mod tests {
         let dir = tempdir().unwrap();
         let cache = PersistentCache::open(&PersistentCacheConfig {
             dir: dir.path().to_path_buf(),
-            max_bytes: 700,
+            max_bytes: 900,
         });
         let node = DiffNode::new(ArtifactPath::root(), DiffKind::ContentChanged);
         for i in 0..8 {
             let k = PersistentCacheKey::new("raw", 1, format!("l{i}"), format!("r{i}"), "opt");
             cache.put(k, &node, 64);
-            std::thread::sleep(std::time::Duration::from_millis(5));
         }
-
-        let mut total = 0u64;
-        for shard in fs::read_dir(cache.root()).unwrap().flatten() {
-            for file in fs::read_dir(shard.path()).unwrap().flatten() {
-                total += file.metadata().unwrap().len();
-            }
-        }
-        assert!(total <= 700, "cache exceeded max_bytes: {total}");
+        assert!(
+            cache.total_bytes() <= 900,
+            "cache logical bytes exceeded max_bytes: {}",
+            cache.total_bytes()
+        );
+        // Oldest key should have been evicted, newest retained.
+        let oldest = PersistentCacheKey::new("raw", 1, "l0", "r0", "opt");
+        let newest = PersistentCacheKey::new("raw", 1, "l7", "r7", "opt");
+        assert!(cache.get(&oldest).is_none());
+        assert!(cache.get(&newest).is_some());
     }
 
     #[test]

@@ -40,7 +40,7 @@ impl FileKind {
     }
 }
 
-/// Detected artifact format (Milestones 1 through 4).
+/// Detected artifact format (v0.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Format {
@@ -50,6 +50,8 @@ pub enum Format {
     Zip,
     Tar,
     Gzip,
+    Xz,
+    Zstd,
     Elf,
     Ar,
 }
@@ -304,6 +306,16 @@ pub fn detect_format_from_sample(sample: &[u8]) -> Format {
         return Format::Gzip;
     }
 
+    // XZ stream magic (RFC-less specification): 0xFD '7' 'z' 'X' 'Z' 0x00.
+    if sample.len() >= 6 && &sample[..6] == b"\xfd7zXZ\x00" {
+        return Format::Xz;
+    }
+
+    // Zstandard frame magic (RFC 8878): 0xFD2FB528 little-endian.
+    if sample.len() >= 4 && &sample[..4] == b"\x28\xb5\x2f\xfd" {
+        return Format::Zstd;
+    }
+
     // ZIP local file header, empty archive EOCD, or spanned archive marker.
     if sample.len() >= 4
         && matches!(
@@ -447,6 +459,14 @@ mod tests {
         assert_eq!(
             detect_format_from_sample(b"!<arch>\ndebian-binary/"),
             Format::Ar
+        );
+        assert_eq!(
+            detect_format_from_sample(b"\xfd7zXZ\x00\x00\x04"),
+            Format::Xz
+        );
+        assert_eq!(
+            detect_format_from_sample(b"\x28\xb5\x2f\xfd\x00\x58"),
+            Format::Zstd
         );
     }
 }

@@ -21,6 +21,7 @@ clap.workspace = true
 [dev-dependencies]
 ar.workspace = true
 flate2.workspace = true
+lzma-rs.workspace = true
 serde_json.workspace = true
 tar.workspace = true
 tempfile.workspace = true

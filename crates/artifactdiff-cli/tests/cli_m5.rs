@@ -35,15 +35,15 @@ fn build_targz(entries: &[(&str, &[u8])]) -> Vec<u8> {
     enc.finish().unwrap()
 }
 
-fn find_cached_json_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+fn find_cache_db_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_dir() {
-            find_cached_json_files(&path, out);
-        } else if path.extension().and_then(|e| e.to_str()) == Some("json") {
+            find_cache_db_files(&path, out);
+        } else if path.extension().and_then(|e| e.to_str()) == Some("redb") {
             out.push(path);
         }
     }
@@ -198,7 +198,7 @@ fn incomplete_results_are_never_persisted_and_corruption_recovers() {
     ]);
     assert_eq!(inc.status.code(), Some(3));
     let mut files = Vec::new();
-    find_cached_json_files(&cache_dir, &mut files);
+    find_cache_db_files(&cache_dir, &mut files);
     assert!(files.is_empty(), "incomplete result was cached: {files:?}");
 
     // Complete run populates cache.
@@ -212,12 +212,12 @@ fn incomplete_results_are_never_persisted_and_corruption_recovers() {
     ]);
     assert_eq!(ok.status.code(), Some(1));
     files.clear();
-    find_cached_json_files(&cache_dir, &mut files);
+    find_cache_db_files(&cache_dir, &mut files);
     assert!(!files.is_empty());
 
-    // Corrupt every cached JSON file on disk.
+    // Corrupt every cached redb database file on disk.
     for path in &files {
-        fs::write(path, b"corrupted-garbage-not-json").unwrap();
+        fs::write(path, b"corrupted-garbage-not-redb").unwrap();
     }
 
     // Next run treats corruption as harmless miss, exits 1 complete, and repairs cache.

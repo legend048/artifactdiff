@@ -1,5 +1,37 @@
 # ArtifactDiff Progress Log
 
+## v0.2.0 — Performance, Modern Codecs, and Fuzz Verification
+
+**Status:** Complete (released and tagged v0.2.0)
+
+### Files created or updated
+- Workspace root: `Cargo.toml` (bumped to `0.2.0`, added `redb = "2"`, `lzma-rs = "0.3"`, `ruzstd = "0.7"`), `Cargo.lock`, `README.md`
+- `crates/artifactdiff-core`: `Cargo.toml` (`redb`), `src/spool.rs` (`BoundedSpoolWriter`), `src/artifact.rs` (`Format::{Xz, Zstd}`), `src/cache.rs` (`redb` transactional cache + `put_batch` + indexed `(seq, hash)` eviction), `src/engine.rs` (`pending_cache_writes` batched flush), `src/lib.rs`
+- `crates/artifactdiff-formats`: `Cargo.toml` (`lzma-rs`, `ruzstd`), `src/xz.rs` (new), `src/zstd.rs` (new), `src/ar.rs` (only `bzip2` flagged unsupported), `src/zip.rs` (parallel chunked decompression with per-worker handles), `src/lib.rs`
+- `crates/artifactdiff-cli`: `Cargo.toml` (dev-dep `lzma-rs`), `tests/cli_m4.rs` (`data.tar.bz2`), `tests/cli_m5.rs` (`cache.redb`), `tests/cli_v02.rs` (new)
+- `benches/run_benchmarks.py` (POSIX `os.wait4` OS peak RSS measurement)
+- Docs: `docs/BENCHMARKS.md`, `docs/SECURITY.md`, `docs/PROGRESS.md`
+
+### Verification results
+1. Windows (`rustc 1.99.0`, VS 2019 BuildTools `14.29.30133`):
+   - `cargo fmt --all -- --check`: passed (exit 0).
+   - `cargo clippy --workspace --all-targets -- -D warnings`: passed (exit 0, zero warnings).
+   - `cargo test --workspace`: passed (exit 0, **85 passed, 0 failed**: 26 core, 11 formats, 5 proptests, 3 report, 1 CLI unit, 12 M1, 8 M2, 5 M3, 6 M4, 4 M5, 4 v0.2).
+   - `cargo build --release -p artifactdiff-cli`: passed (11.06s).
+   - Windows `redb` cache bench (`tar_1000`): cold dropped from `1,180.99 ms` (v0.1 JSON) to **`133.96 ms`** (**8.8x faster**); warm `36.00 ms`.
+2. Linux WSL2 (`Ubuntu-24.04`, native ext4, `rustc 1.100.1`, `diffoscope 314`, 3 trials, 30s timeout, OS peak RSS via `os.wait4`):
+   - `identical_64m`: `100.73 ms` vs `250.23 ms` (**2.48x**), RSS `24.67` vs `28.73 MiB`.
+   - `changed_64m_early`: `75.86 ms` vs `>30,000 ms` timeout, RSS `24.67` vs `1,587.12 MiB`.
+   - `changed_64m_late`: `82.73 ms` vs `>30,000 ms` timeout, RSS `24.67` vs `1,590.14 MiB`.
+   - `tar_1000_t8`: `57.31 ms` vs `9,012.16 ms` (**157.25x**), RSS `26.17` vs `59.31 MiB`.
+   - `zip_1000_t8`: `55.56 ms` (down from `115.51 ms` in v0.1.0) vs `15,787.72 ms` (**284.16x**), RSS `26.17` vs `78.90 MiB`.
+   - `nested_targz_pruning`: `11.52 ms` vs `1,747.39 ms` (**151.68x**), RSS `26.17` vs `54.45 MiB`.
+   - `cache_tar_1000_cold`: `92.17 ms`; `cache_tar_1000_warm`: `22.82 ms` (`cache_hits = 1`, `peak_mem = 0`).
+3. Fuzz smoke run (`Ubuntu-24.04` WSL2, `rustc 1.103.0-nightly`, `cargo-fuzz 0.13.2`):
+   - `cargo +nightly fuzz run fuzz_parsers -- -max_total_time=30`: **88,591 runs in 31s**, `cov: 4682`, `ft: 9898`, `corp: 705/96Kb`, **0 crashes, 0 panics, 0 invariant violations**.
+
+---
+
 ## Milestone 6 — Validation and Release v0.1
 
 **Status:** Complete (v0.1 gates passed; unavailable external tools documented below)

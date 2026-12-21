@@ -1,4 +1,4 @@
-//! Format comparators for ArtifactDiff (Milestones 1 through 4).
+//! Format comparators for ArtifactDiff (v0.2).
 
 pub mod ar;
 pub mod archive_util;
@@ -8,7 +8,9 @@ pub mod gzip;
 pub mod raw;
 pub mod tar;
 pub mod text;
+pub mod xz;
 pub mod zip;
+pub mod zstd;
 
 use std::sync::Arc;
 
@@ -21,15 +23,19 @@ pub use gzip::GzipComparator;
 pub use raw::RawComparator;
 pub use tar::TarComparator;
 pub use text::TextComparator;
+pub use xz::XzComparator;
 pub use zip::ZipComparator;
+pub use zstd::ZstdComparator;
 
-/// Build a [`ComparatorRegistry`] with all Milestone 1 through 4 comparators registered.
+/// Build a [`ComparatorRegistry`] with all supported v0.2 comparators registered.
 pub fn default_registry() -> ComparatorRegistry {
     let mut registry = ComparatorRegistry::new(Arc::new(RawComparator::new()));
     registry.register(Arc::new(ArComparator::new()));
     registry.register(Arc::new(DirectoryComparator::new()));
     registry.register(Arc::new(ElfComparator::new()));
     registry.register(Arc::new(GzipComparator::new()));
+    registry.register(Arc::new(XzComparator::new()));
+    registry.register(Arc::new(ZstdComparator::new()));
     registry.register(Arc::new(ZipComparator::new()));
     registry.register(Arc::new(TarComparator::new()));
     registry.register(Arc::new(TextComparator::new()));

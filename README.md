@@ -2,50 +2,40 @@
 
 ArtifactDiff is a safe Rust recursive software artifact comparison engine and CLI designed for reproducible-build analysis and supply-chain inspection.
 
-## Status: v0.1 Release Complete (Milestones 1–6)
+## Status: v0.2.0 Complete
+
+What is new in `v0.2.0`:
+- **Batched `redb` persistent cache:** replaced sharded JSON files and directory scans with transactional `redb` tables and an indexed `(seq, hash)` eviction log (`cache_tar_1000_cold` dropped from `1,180.99 ms` to `133.96 ms` on Windows, **8.8x faster**; `92.17 ms` cold / `22.82 ms` warm on Linux ext4).
+- **Pure-Rust `xz` and `zstd` decompression:** modern Debian `.deb` packages (`data.tar.xz`, `data.tar.zst`) now recurse cleanly through `tar` and `elf` without C/C++ build dependencies (`lzma-rs`, `ruzstd`, `BoundedSpoolWriter`).
+- **Parallel ZIP decompression:** `ZipComparator` opens independent per-worker handles to decompress and recurse into matched entries in parallel (`zip_1000_t8` dropped from `115.51 ms` to `55.56 ms` on Linux, **2.08x faster** than v0.1.0).
+- **Real OS peak RSS benchmarking & fuzz verification:** `benches/run_benchmarks.py` now measures Linux `ru_maxrss` via `os.wait4`, and `cargo-fuzz` ran `88,591` executions (`31s`) with **0 crashes**.
 
 ## Benchmark Highlights
 
-### Head-to-Head on Linux: ArtifactDiff v0.1.0 vs Diffoscope 314
+### Head-to-Head on Linux: ArtifactDiff v0.2.0 vs Diffoscope 314
 
-Measured inside `Ubuntu-24.04` WSL2 on native ext4 (`Linux-6.18.58.1-microsoft-standard-WSL2`, `AMD Ryzen AI 9 HX 370`, `rustc 1.100.1` release build, `diffoscope-minimal 314`, 3 trials, 30s per-trial timeout, JSON output; full details in [docs/BENCHMARKS.md](docs/BENCHMARKS.md)):
+Measured inside `Ubuntu-24.04` WSL2 on native ext4 (`Linux-6.18.58.1-microsoft-standard-WSL2`, `AMD Ryzen AI 9 HX 370`, `rustc 1.100.1` release build, `diffoscope-minimal 314`, 3 trials, 30s per-trial timeout, JSON output, OS peak RSS via `os.wait4`; full details in [docs/BENCHMARKS.md](docs/BENCHMARKS.md)):
 
-| Workload | ArtifactDiff ms | Diffoscope 314 ms | Speedup (DS/AD) |
-|---|---:|---:|---:|
-| `identical_64m` (two 64 MiB files) | 115.97 | 267.00 | **2.30x** |
-| `changed_64m_early` (diff at byte 16) | 116.77 | >30,000 (timeout) | n/a |
-| `changed_64m_late` (diff at 64 MiB - 16) | 115.58 | >30,000 (timeout) | n/a |
-| `tar_1000_t8` (1,000 entries, 200 changed) | 65.09 | 8,000.30 | **122.92x** |
-| `zip_1000_t8` (1,000 entries, 100 changed) | 115.51 | 14,640.16 | **126.75x** |
-| `nested_targz_pruning` (100 entries, 1 leaf changed) | 16.81 | 1,522.95 | **90.62x** |
+| Workload | ArtifactDiff ms | Diffoscope 314 ms | Speedup (DS/AD) | AD OS RSS MiB | DS OS RSS MiB |
+|---|---:|---:|---:|---:|---:|
+| `identical_64m` (two 64 MiB files) | 100.73 | 250.23 | **2.48x** | 24.67 | 28.73 |
+| `changed_64m_early` (diff at byte 16) | 75.86 | >30,000 (timeout) | n/a | 24.67 | 1,587.12 |
+| `changed_64m_late` (diff at 64 MiB - 16) | 82.73 | >30,000 (timeout) | n/a | 24.67 | 1,590.14 |
+| `tar_1000_t8` (1,000 entries, 200 changed) | 57.31 | 9,012.16 | **157.25x** | 26.17 | 59.31 |
+| `zip_1000_t8` (1,000 entries, 100 changed) | 55.56 | 15,787.72 | **284.16x** | 26.17 | 78.90 |
+| `nested_targz_pruning` (100 entries, 1 leaf changed) | 11.52 | 1,747.39 | **151.68x** | 26.17 | 54.45 |
 
-Note: Diffoscope formats hex dumps for differing raw binaries (causing the 30s timeout on 64 MiB files) and covers far more formats than ArtifactDiff v0.1.
+Note: Diffoscope formats hex dumps for differing raw binaries (causing the 30s timeout and ~1.59 GiB RSS on 64 MiB files) and covers far more formats than ArtifactDiff v0.2.
 
-### Windows End-to-End & Microbenchmarks
+### Persistent Cache (`redb`) Highlights
 
-Measured on `Windows-10-10.0.26300-SP0`, `rustc 1.99.0` release profile (full data in [docs/BENCHMARKS.md](docs/BENCHMARKS.md)):
-
-| Workload | Median Wall Time | Peak Managed Mem | Outcome |
-|---|---:|---:|---|
-| `identical_64m` (two 64 MiB files) | 112.05 ms | 128 KiB (`131,072` B) | exit `0`, complete |
-| `changed_64m_early` (diff at byte 16) | 97.49 ms | 128 KiB (`131,072` B) | exit `1`, complete |
-| `tar_1000_t1` (1,000 entries, 200 changed) | 85.82 ms | 2.03 MiB (`2,130,308` B) | exit `1`, complete |
-| `zip_1000_t8` (1,000 entries, 100 changed) | 93.69 ms | 145 KiB (`148,660` B) | exit `1`, complete |
-| `nested_targz_pruning` (100 entries, 1 leaf changed) | 55.67 ms | 486 KiB (`498,014` B) | exit `1`, complete |
-| `limit_gzip_1m` (`--max-expanded-size 1MiB`) | 26.35 ms | 256 KiB (`262,144` B) | exit `3`, incomplete |
-| `cache_tar_1000_cold` (1 trial) | 1180.99 ms | 2.03 MiB (`2,128,400` B) | exit `1`, complete |
-| `cache_tar_1000_warm` (`--cache`) | 31.99 ms | 0 B | exit `1`, `cache_hits=1` |
-
-Criterion microbenchmarks (`cargo bench -p artifactdiff-formats`, 100 samples):
-- `raw_identical_1m`: `1.4787 ms`
-- `text_diff_500_lines`: `195.67 µs`
-- `format_detect_sample` (6 format probes): `557.01 ns`
-- `spool_64k_in_memory`: `25.979 µs`
+- Linux ext4 (`tar_1000`): uncached `53.80 ms`, cold `--cache` `92.17 ms`, warm `--cache` **`22.82 ms`** (`cache_hits=1`, `peak_mem=0`).
+- Windows (`tar_1000`): v0.1.0 cold JSON cache `1,180.99 ms` → v0.2.0 cold `redb` cache **`133.96 ms`** (**8.8x faster**); warm `36.00 ms`.
 
 Reproduce on Linux:
 
 ```bash
-python3 benches/run_benchmarks.py --diffoscope "$(which diffoscope)" --trials 3
+python3 benches/run_benchmarks.py --diffoscope "$(which diffoscope)" --trials 3 --timeout 30
 ```
 
 ## Supported Formats
@@ -53,11 +43,11 @@ python3 benches/run_benchmarks.py --diffoscope "$(which diffoscope)" --trials 3
 - Raw binary (streaming chunked equality, BLAKE3 digests, first-difference offset, bounded differing ranges)
 - UTF-8 text (bounded size/lines, CRLF vs LF preserved, automatic raw fallback)
 - Directories (recursive, never follows symlinks)
-- ZIP (recursive, metadata/order changes, traversal-safe logical paths; duplicate CD names detected and reported as `Incomplete` due to `zip` v2.6.1 limitation)
+- ZIP (recursive, parallel entry decompression, metadata/order changes, traversal-safe logical paths; duplicate CD names detected and reported as `Incomplete` due to `zip` v2.6.1 limitation)
 - TAR (recursive, single-pass spooling, arbitrary reordering, duplicates preserved as `name#occurrence`, symlinks compared as data)
-- Gzip (header diffs, bounded decompression, residual raw diffs preserved)
+- Gzip, XZ, and Zstandard streams (bounded streaming decompression via `flate2`, `lzma-rs`, `ruzstd`; residual raw diffs preserved)
 - ELF (`object`, borrowed slices up to `32 MiB`: headers, GNU build ID, sections with duplicate names preserved, static/dynamic symbols, dynamic imports, residual raw diffs)
-- Unix `ar` / Debian `.deb` (metadata/order, parallel recursion into `gzip`/uncompressed members, explicit diagnostics for `xz`/`zstd`/`bzip2`)
+- Unix `ar` / Debian `.deb` (metadata/order, parallel recursion into `gzip`/`xz`/`zstd`/uncompressed members, explicit diagnostics for `bzip2`)
 
 ## CLI Usage
 
@@ -86,8 +76,8 @@ Byte sizes use explicit binary units: `B`, `KiB`, `MiB`, `GiB`, `TiB`. Timeout i
 ## Documentation
 
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — workspace layout, engine pipeline, and Rust library usage
-- [docs/SECURITY.md](docs/SECURITY.md) — threat model, enforced invariants, and known limitations
-- [docs/BENCHMARKS.md](docs/BENCHMARKS.md) — measured end-to-end results and honest bottleneck notes
+- [docs/SECURITY.md](docs/SECURITY.md) — threat model, enforced invariants, fuzz verification, and known limitations
+- [docs/BENCHMARKS.md](docs/BENCHMARKS.md) — measured end-to-end results, OS RSS comparisons, and Criterion microbenchmarks
 - [docs/PROGRESS.md](docs/PROGRESS.md) — milestone-by-milestone verification log
 
 ## Build and Verify
@@ -97,7 +87,7 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo bench -p artifactdiff-formats
-python benches/run_benchmarks.py --trials 5
+python3 benches/run_benchmarks.py --trials 5
 ```
 
 License: [MIT](LICENSE)

@@ -208,16 +208,11 @@ pub fn spool_reader_bounded(
     max_in_memory: u64,
     count_as_expanded: bool,
 ) -> Result<Result<SpoolResult, BudgetExceeded>, CompareError> {
-    let mem_cap = max_in_memory.min(budget.config().max_memory_bytes);
-    let mut mem_guard = match budget.reserve_memory(0) {
-        Ok(g) => Some(g),
-        Err(e) => return Ok(Err(e)),
-    };
-    let mut buf_data: Vec<u8> = Vec::new();
-    let mut temp_file: Option<(NamedTempFile, TempGuard)> = None;
-    let mut hasher = blake3::Hasher::new();
-    let mut total_size: u64 = 0;
-
+    let mut writer =
+        match BoundedSpoolWriter::new(display_path, budget, max_in_memory, count_as_expanded) {
+            Ok(w) => w,
+            Err(exceeded) => return Ok(Err(exceeded)),
+        };
     let mut chunk = vec![0u8; SPOOL_CHUNK_SIZE];
     loop {
         if let Err(exceeded) = budget.check_deadline() {
@@ -231,89 +226,182 @@ pub fn spool_reader_bounded(
             Err(e) => return Err(CompareError::io(display_path, e)),
         };
 
-        let n_u64 = n as u64;
-        budget.record_bytes_read(n_u64);
-        if count_as_expanded {
-            if let Err(exceeded) = budget.record_expanded_bytes(n_u64) {
+        if let Err(io_err) = writer.write_all(&chunk[..n]) {
+            if let Some(exceeded) = writer.take_budget_exceeded() {
                 return Ok(Err(exceeded));
+            }
+            return Err(CompareError::io(display_path, io_err));
+        }
+    }
+
+    writer.finish()
+}
+
+/// Push-based bounded spooler implementing [`std::io::Write`].
+///
+/// Used for push-based decoders (such as `lzma_rs::xz_decompress`) so output
+/// stays bounded in managed memory and spills cleanly to an OS temp file.
+pub struct BoundedSpoolWriter {
+    display_path: String,
+    budget: Arc<BudgetTracker>,
+    mem_cap: u64,
+    count_as_expanded: bool,
+    mem_guard: Option<MemoryGuard>,
+    buf_data: Vec<u8>,
+    temp_file: Option<(NamedTempFile, TempGuard)>,
+    hasher: blake3::Hasher,
+    total_size: u64,
+    budget_exceeded: Option<BudgetExceeded>,
+}
+
+impl std::fmt::Debug for BoundedSpoolWriter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BoundedSpoolWriter")
+            .field("display_path", &self.display_path)
+            .field("total_size", &self.total_size)
+            .field("spilled_to_disk", &self.temp_file.is_some())
+            .finish()
+    }
+}
+
+impl BoundedSpoolWriter {
+    pub fn new(
+        display_path: &str,
+        budget: &Arc<BudgetTracker>,
+        max_in_memory: u64,
+        count_as_expanded: bool,
+    ) -> Result<Self, BudgetExceeded> {
+        let mem_cap = max_in_memory.min(budget.config().max_memory_bytes);
+        let mem_guard = budget.reserve_memory(0)?;
+        Ok(Self {
+            display_path: display_path.to_string(),
+            budget: Arc::clone(budget),
+            mem_cap,
+            count_as_expanded,
+            mem_guard: Some(mem_guard),
+            buf_data: Vec::new(),
+            temp_file: None,
+            hasher: blake3::Hasher::new(),
+            total_size: 0,
+            budget_exceeded: None,
+        })
+    }
+
+    /// Take the recorded [`BudgetExceeded`] error if a write failed due to limits.
+    pub fn take_budget_exceeded(&mut self) -> Option<BudgetExceeded> {
+        self.budget_exceeded.take()
+    }
+
+    /// Finalize spooling, returning the bounded storage handle and BLAKE3 digest.
+    pub fn finish(mut self) -> Result<Result<SpoolResult, BudgetExceeded>, CompareError> {
+        if let Some(exceeded) = self.budget_exceeded.take() {
+            return Ok(Err(exceeded));
+        }
+        let digest = self.hasher.finalize().to_hex().to_string();
+        let data = if let Some((mut file, guard)) = self.temp_file {
+            file.flush()
+                .map_err(|e| CompareError::io(&self.display_path, e))?;
+            SpooledData::TempFile(Arc::new(SpooledFile {
+                file,
+                _guard: guard,
+                len: self.total_size,
+            }))
+        } else {
+            let guard = match self.mem_guard {
+                Some(g) => g,
+                None => match self.budget.reserve_memory(0) {
+                    Ok(g) => g,
+                    Err(e) => return Ok(Err(e)),
+                },
+            };
+            self.buf_data.shrink_to_fit();
+            SpooledData::InMemory(Arc::new(ManagedBytes {
+                bytes: self.buf_data,
+                _guard: guard,
+            }))
+        };
+
+        Ok(Ok(SpoolResult {
+            data,
+            blake3: digest,
+            size: self.total_size,
+        }))
+    }
+}
+
+impl Write for BoundedSpoolWriter {
+    fn write(&mut self, slice: &[u8]) -> io::Result<usize> {
+        if slice.is_empty() {
+            return Ok(0);
+        }
+        if let Err(exceeded) = self.budget.check_deadline() {
+            let msg = exceeded.message.clone();
+            self.budget_exceeded = Some(exceeded);
+            return Err(io::Error::other(msg));
+        }
+
+        let n_u64 = slice.len() as u64;
+        self.budget.record_bytes_read(n_u64);
+        if self.count_as_expanded {
+            if let Err(exceeded) = self.budget.record_expanded_bytes(n_u64) {
+                let msg = exceeded.message.clone();
+                self.budget_exceeded = Some(exceeded);
+                return Err(io::Error::other(msg));
             }
         }
 
-        let slice = &chunk[..n];
-        hasher.update(slice);
+        let next_total = self.total_size.checked_add(n_u64).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("spooled size overflowed u64 for {}", self.display_path),
+            )
+        })?;
 
-        let next_total = match total_size.checked_add(n_u64) {
-            Some(v) => v,
-            None => {
-                return Err(CompareError::InvalidInput(format!(
-                    "spooled size overflowed u64 for {display_path}"
-                )));
-            }
-        };
+        self.hasher.update(slice);
 
-        if let Some((ref mut file, ref mut tguard)) = temp_file {
+        if let Some((ref mut file, ref mut tguard)) = self.temp_file {
             if let Err(exceeded) = tguard.grow(n_u64) {
-                return Ok(Err(exceeded));
+                let msg = exceeded.message.clone();
+                self.budget_exceeded = Some(exceeded);
+                return Err(io::Error::other(msg));
             }
-            file.write_all(slice)
-                .map_err(|e| CompareError::io(display_path, e))?;
-        } else if next_total <= mem_cap
-            && mem_guard
+            file.write_all(slice)?;
+        } else if next_total <= self.mem_cap
+            && self
+                .mem_guard
                 .as_mut()
                 .is_some_and(|guard| guard.grow(n_u64).is_ok())
         {
-            buf_data.extend_from_slice(slice);
+            self.buf_data.extend_from_slice(slice);
         } else {
-            // Spill existing in-memory bytes plus current chunk to OS temp storage.
-            let tguard = match budget.reserve_temp(next_total) {
+            let tguard = match self.budget.reserve_temp(next_total) {
                 Ok(g) => g,
-                Err(exceeded) => return Ok(Err(exceeded)),
+                Err(exceeded) => {
+                    let msg = exceeded.message.clone();
+                    self.budget_exceeded = Some(exceeded);
+                    return Err(io::Error::other(msg));
+                }
             };
-            let mut file = NamedTempFile::new().map_err(|e| CompareError::io("<tempfile>", e))?;
-            if !buf_data.is_empty() {
-                file.write_all(&buf_data)
-                    .map_err(|e| CompareError::io(display_path, e))?;
+            let mut file = NamedTempFile::new()?;
+            if !self.buf_data.is_empty() {
+                file.write_all(&self.buf_data)?;
             }
-            file.write_all(slice)
-                .map_err(|e| CompareError::io(display_path, e))?;
-            buf_data = Vec::new();
-            // Release managed memory reservation immediately after spilling.
-            mem_guard = None;
-            temp_file = Some((file, tguard));
+            file.write_all(slice)?;
+            self.buf_data = Vec::new();
+            self.mem_guard = None;
+            self.temp_file = Some((file, tguard));
         }
 
-        total_size = next_total;
+        self.total_size = next_total;
+        Ok(slice.len())
     }
 
-    let digest = hasher.finalize().to_hex().to_string();
-    let data = if let Some((mut file, guard)) = temp_file {
-        file.flush()
-            .map_err(|e| CompareError::io(display_path, e))?;
-        SpooledData::TempFile(Arc::new(SpooledFile {
-            file,
-            _guard: guard,
-            len: total_size,
-        }))
-    } else {
-        let guard = match mem_guard {
-            Some(g) => g,
-            None => match budget.reserve_memory(0) {
-                Ok(g) => g,
-                Err(e) => return Ok(Err(e)),
-            },
-        };
-        buf_data.shrink_to_fit();
-        SpooledData::InMemory(Arc::new(ManagedBytes {
-            bytes: buf_data,
-            _guard: guard,
-        }))
-    };
-
-    Ok(Ok(SpoolResult {
-        data,
-        blake3: digest,
-        size: total_size,
-    }))
+    fn flush(&mut self) -> io::Result<()> {
+        if let Some((ref mut file, _)) = self.temp_file {
+            file.flush()?;
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
