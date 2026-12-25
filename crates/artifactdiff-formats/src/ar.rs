@@ -270,12 +270,13 @@ fn compare_ar_member(
 
     let left_art = Artifact::from_spooled(entry_path.clone(), lm.data)?;
     let right_art = Artifact::from_spooled(entry_path, rm.data)?;
-    let mut child = ctx.compare_child_with_digests(
+    let mut child = ctx.compare_child_with_digests_at(
         &left_art,
         &right_art,
         ArtifactPath::root(),
         &lm.blake3,
         &rm.blake3,
+        &seg.display_escaped(),
     )?;
     prefix_subtree(&mut child, seg);
 

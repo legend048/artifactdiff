@@ -6,4 +6,6 @@ pub mod terminal;
 
 pub use html::{escape_html, render_html};
 pub use json::render_json;
-pub use terminal::{escape_terminal_str, render_terminal};
+pub use terminal::{
+    escape_terminal_str, render_terminal, render_terminal_with_options, TerminalOptions,
+};

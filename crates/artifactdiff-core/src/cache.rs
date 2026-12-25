@@ -39,6 +39,7 @@ pub struct DedupKey {
     pub left_blake3: String,
     pub right_blake3: String,
     pub shallow: bool,
+    pub exclude_prefix: String,
 }
 
 impl DedupKey {
@@ -53,7 +54,14 @@ impl DedupKey {
             left_blake3: left_blake3.into(),
             right_blake3: right_blake3.into(),
             shallow,
+            exclude_prefix: String::new(),
         }
+    }
+
+    /// Scope this cache key to a logical path prefix when `--exclude` globs are active.
+    pub fn with_exclude_prefix(mut self, exclude_prefix: impl Into<String>) -> Self {
+        self.exclude_prefix = exclude_prefix.into();
+        self
     }
 }
 

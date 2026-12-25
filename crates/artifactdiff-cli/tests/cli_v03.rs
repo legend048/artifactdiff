@@ -1106,3 +1106,290 @@ fn unix_fifo_classified_without_opening_stream() {
         .iter()
         .any(|d| d["code"] == "special_file_not_opened"));
 }
+
+fn build_zip_with_methods(entries: &[(&str, u16, &[u8], u32)]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut cd = Vec::new();
+
+    for &(name, method, compressed, uncompressed_len) in entries {
+        let lfh_offset = out.len() as u32;
+        let name_bytes = name.as_bytes();
+        let comp_len = compressed.len() as u32;
+
+        out.extend_from_slice(&[0x50, 0x4b, 0x03, 0x04]); // LFH sig
+        out.extend_from_slice(&20u16.to_le_bytes()); // version needed
+        out.extend_from_slice(&0u16.to_le_bytes()); // flags
+        out.extend_from_slice(&method.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes()); // mod time
+        out.extend_from_slice(&0u16.to_le_bytes()); // mod date
+        out.extend_from_slice(&0u32.to_le_bytes()); // crc32
+        out.extend_from_slice(&comp_len.to_le_bytes());
+        out.extend_from_slice(&uncompressed_len.to_le_bytes());
+        out.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes()); // extra len
+        out.extend_from_slice(name_bytes);
+        out.extend_from_slice(compressed);
+
+        cd.extend_from_slice(&[0x50, 0x4b, 0x01, 0x02]); // CD sig
+        cd.extend_from_slice(&0x0314u16.to_le_bytes()); // version made by (Unix)
+        cd.extend_from_slice(&20u16.to_le_bytes()); // version needed
+        cd.extend_from_slice(&0u16.to_le_bytes()); // flags
+        cd.extend_from_slice(&method.to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes()); // mod time
+        cd.extend_from_slice(&0u16.to_le_bytes()); // mod date
+        cd.extend_from_slice(&0u32.to_le_bytes()); // crc32
+        cd.extend_from_slice(&comp_len.to_le_bytes());
+        cd.extend_from_slice(&uncompressed_len.to_le_bytes());
+        cd.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes()); // extra len
+        cd.extend_from_slice(&0u16.to_le_bytes()); // comment len
+        cd.extend_from_slice(&0u16.to_le_bytes()); // disk start
+        cd.extend_from_slice(&0u16.to_le_bytes()); // int attrs
+        cd.extend_from_slice(&(0o100644u32 << 16).to_le_bytes()); // ext attrs
+        cd.extend_from_slice(&lfh_offset.to_le_bytes());
+        cd.extend_from_slice(name_bytes);
+    }
+
+    let cd_offset = out.len() as u32;
+    let cd_size = cd.len() as u32;
+    let count = entries.len() as u16;
+    out.extend_from_slice(&cd);
+
+    out.extend_from_slice(&[0x50, 0x4b, 0x05, 0x06]);
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&count.to_le_bytes());
+    out.extend_from_slice(&count.to_le_bytes());
+    out.extend_from_slice(&cd_size.to_le_bytes());
+    out.extend_from_slice(&cd_offset.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out
+}
+
+fn build_zstd_raw_frame(data: &[u8]) -> Vec<u8> {
+    assert!(data.len() < (128 * 1024));
+    let mut out = Vec::with_capacity(9 + data.len());
+    out.extend_from_slice(&[0x28, 0xb5, 0x2f, 0xfd]);
+    out.push(0x00);
+    out.push(0x10);
+    let block_hdr: u32 = 1 | ((data.len() as u32) << 3);
+    out.extend_from_slice(&block_hdr.to_le_bytes()[..3]);
+    out.extend_from_slice(data);
+    out
+}
+
+#[test]
+fn nested_archive_exclude_propagates_prefix_without_cache_poisoning() {
+    let tmp = TempDir::new().unwrap();
+    let cache_dir = tmp.path().join("cache");
+    let left_dir = tmp.path().join("left");
+    let right_dir = tmp.path().join("right");
+    fs::create_dir_all(left_dir.join("ignored")).unwrap();
+    fs::create_dir_all(left_dir.join("checked")).unwrap();
+    fs::create_dir_all(right_dir.join("ignored")).unwrap();
+    fs::create_dir_all(right_dir.join("checked")).unwrap();
+
+    let sub_l = build_tar_fixture(&[("inner.txt", b"v1\n")]);
+    let sub_r = build_tar_fixture(&[("inner.txt", b"v2\n")]);
+    fs::write(left_dir.join("ignored/sub.tar"), &sub_l).unwrap();
+    fs::write(right_dir.join("ignored/sub.tar"), &sub_r).unwrap();
+    fs::write(left_dir.join("checked/sub.tar"), &sub_l).unwrap();
+    fs::write(right_dir.join("checked/sub.tar"), &sub_r).unwrap();
+
+    let (code, stdout, stderr) = run_cli(&[
+        left_dir.to_str().unwrap(),
+        right_dir.to_str().unwrap(),
+        "--exclude",
+        "ignored/sub.tar/**",
+        "--cache-dir",
+        cache_dir.to_str().unwrap(),
+        "--json",
+        "-",
+    ]);
+    assert_eq!(code, 1, "stderr: {stderr}");
+    let json: Value = serde_json::from_str(&stdout).unwrap();
+    let mut nodes = Vec::new();
+    collect_paths_with_kind(&json["root"], &mut nodes);
+    assert!(
+        !nodes.iter().any(|(p, _)| p == "ignored/sub.tar/inner.txt"),
+        "expected ignored/sub.tar/inner.txt to be excluded: {nodes:?}"
+    );
+    assert!(
+        nodes
+            .iter()
+            .any(|(p, k)| p == "checked/sub.tar/inner.txt" && k == "content_changed"),
+        "expected checked/sub.tar/inner.txt diff (no cache poisoning): {nodes:?}"
+    );
+
+    // Transparent stream prefixing inside .deb (data.tar.bz2/msg.txt omits <bzip2-payload>).
+    const TAR_BZ2_LEFT: &[u8] = &[
+        66, 90, 104, 57, 49, 65, 89, 38, 83, 89, 227, 99, 96, 112, 0, 0, 114, 251, 128, 202, 144,
+        0, 64, 64, 3, 119, 128, 0, 32, 102, 198, 158, 64, 8, 8, 32, 0, 84, 52, 167, 168, 0, 209,
+        166, 76, 134, 53, 54, 160, 146, 166, 154, 52, 52, 26, 6, 129, 160, 125, 219, 198, 33, 3,
+        154, 132, 35, 9, 66, 162, 15, 173, 200, 17, 48, 69, 132, 184, 133, 2, 108, 194, 34, 100,
+        13, 189, 69, 145, 24, 51, 19, 15, 156, 209, 90, 151, 251, 100, 147, 234, 174, 149, 93, 248,
+        34, 32, 63, 23, 114, 69, 56, 80, 144, 227, 99, 96, 112,
+    ];
+    const TAR_BZ2_RIGHT: &[u8] = &[
+        66, 90, 104, 57, 49, 65, 89, 38, 83, 89, 98, 61, 218, 123, 0, 0, 114, 123, 128, 202, 144,
+        0, 64, 64, 3, 119, 128, 0, 32, 98, 199, 158, 192, 8, 8, 32, 0, 84, 52, 167, 168, 0, 209,
+        145, 136, 104, 218, 155, 80, 73, 83, 77, 26, 26, 13, 0, 6, 129, 244, 94, 49, 8, 28, 212,
+        33, 23, 117, 10, 8, 62, 151, 32, 68, 129, 227, 8, 239, 9, 132, 217, 4, 104, 100, 13, 175,
+        139, 34, 46, 101, 230, 56, 148, 209, 102, 146, 240, 211, 234, 46, 52, 92, 181, 216, 136,
+        128, 252, 93, 201, 20, 225, 66, 65, 136, 247, 105, 236,
+    ];
+    let dl = tmp.path().join("l.deb");
+    let dr = tmp.path().join("r.deb");
+    fs::write(
+        &dl,
+        build_deb_fixture(&[("debian-binary", b"2.0\n"), ("data.tar.bz2", TAR_BZ2_LEFT)]),
+    )
+    .unwrap();
+    fs::write(
+        &dr,
+        build_deb_fixture(&[("debian-binary", b"2.0\n"), ("data.tar.bz2", TAR_BZ2_RIGHT)]),
+    )
+    .unwrap();
+
+    let (code, stdout, stderr) = run_cli(&[
+        dl.to_str().unwrap(),
+        dr.to_str().unwrap(),
+        "--exclude",
+        "data.tar.bz2/msg.txt",
+        "--json",
+        "-",
+    ]);
+    assert_eq!(code, 1, "stderr: {stderr}");
+    let deb_json: Value = serde_json::from_str(&stdout).unwrap();
+    nodes.clear();
+    collect_paths_with_kind(&deb_json["root"], &mut nodes);
+    assert!(
+        !nodes
+            .iter()
+            .any(|(p, _)| p == "data.tar.bz2/<bzip2-payload>/msg.txt"),
+        "expected data.tar.bz2/msg.txt to be excluded transparently: {nodes:?}"
+    );
+}
+
+#[test]
+fn terminal_hides_redundant_raw_previews_unless_requested() {
+    let tmp = TempDir::new().unwrap();
+    let left_path = tmp.path().join("left.json");
+    let right_path = tmp.path().join("right.json");
+    fs::write(&left_path, r#"{"version":"1.0.0","target":"x86_64"}"#).unwrap();
+    fs::write(&right_path, r#"{"target":"x86_64","version":"1.0.1"}"#).unwrap();
+
+    let (code, stdout_default, stderr) =
+        run_cli(&[left_path.to_str().unwrap(), right_path.to_str().unwrap()]);
+    assert_eq!(code, 1, "stderr: {stderr}");
+    assert!(
+        stdout_default.contains("sizes:"),
+        "stdout: {stdout_default}"
+    );
+    assert!(
+        stdout_default.contains("structural [json.value] /version"),
+        "stdout: {stdout_default}"
+    );
+    assert!(
+        !stdout_default.contains("preview @0x"),
+        "expected default terminal output to hide redundant raw previews: {stdout_default}"
+    );
+
+    let (code, stdout_raw, stderr) = run_cli(&[
+        left_path.to_str().unwrap(),
+        right_path.to_str().unwrap(),
+        "--raw-previews",
+    ]);
+    assert_eq!(code, 1, "stderr: {stderr}");
+    assert!(
+        stdout_raw.contains("preview @0x"),
+        "expected --raw-previews to emit preview lines: {stdout_raw}"
+    );
+}
+
+#[test]
+fn zip_supports_bzip2_and_zstd_entries_and_flags_unsupported() {
+    const TAR_BZ2_LEFT: &[u8] = &[
+        66, 90, 104, 57, 49, 65, 89, 38, 83, 89, 227, 99, 96, 112, 0, 0, 114, 251, 128, 202, 144,
+        0, 64, 64, 3, 119, 128, 0, 32, 102, 198, 158, 64, 8, 8, 32, 0, 84, 52, 167, 168, 0, 209,
+        166, 76, 134, 53, 54, 160, 146, 166, 154, 52, 52, 26, 6, 129, 160, 125, 219, 198, 33, 3,
+        154, 132, 35, 9, 66, 162, 15, 173, 200, 17, 48, 69, 132, 184, 133, 2, 108, 194, 34, 100,
+        13, 189, 69, 145, 24, 51, 19, 15, 156, 209, 90, 151, 251, 100, 147, 234, 174, 149, 93, 248,
+        34, 32, 63, 23, 114, 69, 56, 80, 144, 227, 99, 96, 112,
+    ];
+    const TAR_BZ2_RIGHT: &[u8] = &[
+        66, 90, 104, 57, 49, 65, 89, 38, 83, 89, 98, 61, 218, 123, 0, 0, 114, 123, 128, 202, 144,
+        0, 64, 64, 3, 119, 128, 0, 32, 98, 199, 158, 192, 8, 8, 32, 0, 84, 52, 167, 168, 0, 209,
+        145, 136, 104, 218, 155, 80, 73, 83, 77, 26, 26, 13, 0, 6, 129, 244, 94, 49, 8, 28, 212,
+        33, 23, 117, 10, 8, 62, 151, 32, 68, 129, 227, 8, 239, 9, 132, 217, 4, 104, 100, 13, 175,
+        139, 34, 46, 101, 230, 56, 148, 209, 102, 146, 240, 211, 234, 46, 52, 92, 181, 216, 136,
+        128, 252, 93, 201, 20, 225, 66, 65, 136, 247, 105, 236,
+    ];
+
+    let tmp = TempDir::new().unwrap();
+    let zst_l = build_zstd_raw_frame(b"zstd old payload\n");
+    let zst_r = build_zstd_raw_frame(b"zstd new payload\n");
+
+    let zl = tmp.path().join("methods_l.zip");
+    let zr = tmp.path().join("methods_r.zip");
+    fs::write(
+        &zl,
+        build_zip_with_methods(&[
+            ("bz_member.tar", 12, TAR_BZ2_LEFT, 2048),
+            ("zst_member.txt", 93, &zst_l, 17),
+        ]),
+    )
+    .unwrap();
+    fs::write(
+        &zr,
+        build_zip_with_methods(&[
+            ("bz_member.tar", 12, TAR_BZ2_RIGHT, 2048),
+            ("zst_member.txt", 93, &zst_r, 17),
+        ]),
+    )
+    .unwrap();
+
+    let (code, stdout, stderr) =
+        run_cli(&[zl.to_str().unwrap(), zr.to_str().unwrap(), "--json", "-"]);
+    assert_eq!(code, 1, "stderr: {stderr}");
+    let json: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(json["complete"], true);
+    let mut nodes = Vec::new();
+    collect_paths_with_kind(&json["root"], &mut nodes);
+    assert!(
+        nodes
+            .iter()
+            .any(|(p, k)| p == "bz_member.tar/msg.txt" && k == "content_changed"),
+        "expected bzip2 ZIP entry recursion diff: {nodes:?}"
+    );
+    assert!(
+        nodes
+            .iter()
+            .any(|(p, k)| p == "zst_member.txt" && k == "content_changed"),
+        "expected zstd ZIP entry diff: {nodes:?}"
+    );
+
+    // Unsupported compression method (14 = LZMA) must report exit 3 incomplete.
+    let ul = tmp.path().join("lzma_l.zip");
+    let ur = tmp.path().join("lzma_r.zip");
+    fs::write(
+        &ul,
+        build_zip_with_methods(&[("item.bin", 14, b"fake-lzma-1", 11)]),
+    )
+    .unwrap();
+    fs::write(
+        &ur,
+        build_zip_with_methods(&[("item.bin", 14, b"fake-lzma-2", 11)]),
+    )
+    .unwrap();
+    let (code, stdout, stderr) =
+        run_cli(&[ul.to_str().unwrap(), ur.to_str().unwrap(), "--json", "-"]);
+    assert_eq!(code, 3, "stderr: {stderr}");
+    let ujson: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(ujson["complete"], false);
+    assert!(ujson["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|d| d["code"] == "malformed_zip_entry"));
+}

@@ -607,6 +607,14 @@ fn open_zip_entry_reader(
     match meta.compression_method {
         0 => Ok(Box::new(bounded)),
         8 => Ok(Box::new(DeflateDecoder::new(bounded))),
+        12 => Ok(Box::new(bzip2_rs::DecoderReader::new(
+            std::io::BufReader::new(bounded),
+        ))),
+        93 => {
+            let decoder = ruzstd::StreamingDecoder::new(bounded)
+                .map_err(|e| format!("invalid Zstd stream in ZIP entry: {e}"))?;
+            Ok(Box::new(decoder))
+        }
         other => Err(format!("unsupported ZIP compression method {other}")),
     }
 }
@@ -757,12 +765,13 @@ fn compare_zip_entry(
 
     let left_art = Artifact::from_spooled(entry_path.clone(), left_spool.data)?;
     let right_art = Artifact::from_spooled(entry_path, right_spool.data)?;
-    let mut child = ctx.compare_child_with_digests(
+    let mut child = ctx.compare_child_with_digests_at(
         &left_art,
         &right_art,
         ArtifactPath::root(),
         &left_spool.blake3,
         &right_spool.blake3,
+        &seg.display_escaped(),
     )?;
     prefix_subtree(&mut child, seg);
     child.details.extend(meta_details);

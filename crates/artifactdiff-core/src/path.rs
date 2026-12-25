@@ -185,47 +185,100 @@ pub fn glob_matches(pattern: &str, path: &str) -> bool {
     false
 }
 
-fn glob_match_chars(pattern: &str, text: &str) -> bool {
+enum GlobToken {
+    GlobStarSlash,
+    GlobStar,
+    Star,
+    Question,
+    Literal(char),
+}
+
+fn tokenize_glob(pattern: &str) -> Vec<GlobToken> {
     let pat: Vec<char> = pattern.chars().collect();
-    let txt: Vec<char> = text.chars().collect();
-    let m = pat.len();
-    let n = txt.len();
-    let mut dp = vec![vec![false; n + 1]; m + 1];
-    dp[0][0] = true;
-
+    let mut tokens = Vec::new();
     let mut i = 0;
-    while i < m {
-        if pat[i] == '*' {
-            if i + 1 < m && pat[i + 1] == '*' {
-                dp[i + 2][0] = dp[i][0];
-                i += 2;
-                continue;
+    while i < pat.len() {
+        if pat[i] == '*' && i + 1 < pat.len() && pat[i + 1] == '*' {
+            let mut end = i + 2;
+            while end < pat.len() && pat[end] == '*' {
+                end += 1;
             }
-            dp[i + 1][0] = dp[i][0];
+            if (i == 0 || pat[i - 1] == '/') && end < pat.len() && pat[end] == '/' {
+                tokens.push(GlobToken::GlobStarSlash);
+                i = end + 1;
+            } else {
+                tokens.push(GlobToken::GlobStar);
+                i = end;
+            }
+        } else if pat[i] == '*' {
+            tokens.push(GlobToken::Star);
+            i += 1;
+        } else if pat[i] == '?' {
+            tokens.push(GlobToken::Question);
+            i += 1;
+        } else {
+            tokens.push(GlobToken::Literal(pat[i]));
+            i += 1;
         }
-        i += 1;
+    }
+    tokens
+}
+
+fn glob_match_chars(pattern: &str, text: &str) -> bool {
+    let tokens = tokenize_glob(pattern);
+    let txt: Vec<char> = text.chars().collect();
+    let n = txt.len();
+    let mut prev = vec![false; n + 1];
+    let mut next = vec![false; n + 1];
+    prev[0] = true;
+
+    for token in tokens {
+        match token {
+            GlobToken::GlobStarSlash => {
+                next.fill(false);
+                let mut reachable = false;
+                for ti in 0..=n {
+                    if prev[ti] {
+                        reachable = true;
+                        next[ti] = true;
+                    }
+                    if ti > 0 && txt[ti - 1] == '/' && reachable {
+                        next[ti] = true;
+                    }
+                }
+            }
+            GlobToken::GlobStar => {
+                let mut reachable = false;
+                for ti in 0..=n {
+                    if prev[ti] {
+                        reachable = true;
+                    }
+                    next[ti] = reachable;
+                }
+            }
+            GlobToken::Star => {
+                next[0] = prev[0];
+                for ti in 1..=n {
+                    next[ti] = prev[ti] || (txt[ti - 1] != '/' && next[ti - 1]);
+                }
+            }
+            GlobToken::Question => {
+                next[0] = false;
+                for ti in 1..=n {
+                    next[ti] = txt[ti - 1] != '/' && prev[ti - 1];
+                }
+            }
+            GlobToken::Literal(c) => {
+                next[0] = false;
+                for ti in 1..=n {
+                    next[ti] = txt[ti - 1] == c && prev[ti - 1];
+                }
+            }
+        }
+        std::mem::swap(&mut prev, &mut next);
     }
 
-    let mut pi = 0;
-    while pi < m {
-        if pat[pi] == '*' && pi + 1 < m && pat[pi + 1] == '*' {
-            for ti in 0..=n {
-                dp[pi + 2][ti] = dp[pi][ti] || (ti > 0 && dp[pi + 2][ti - 1]);
-            }
-            pi += 2;
-            continue;
-        }
-        for ti in 1..=n {
-            dp[pi + 1][ti] = match pat[pi] {
-                '*' => dp[pi][ti] || (txt[ti - 1] != '/' && dp[pi + 1][ti - 1]),
-                '?' => txt[ti - 1] != '/' && dp[pi][ti - 1],
-                c => c == txt[ti - 1] && dp[pi][ti - 1],
-            };
-        }
-        pi += 1;
-    }
-
-    dp[m][n]
+    prev[n]
 }
 
 #[cfg(test)]
@@ -269,6 +322,13 @@ mod tests {
         assert!(glob_matches("sub/*.txt", "sub/a.txt"));
         assert!(!glob_matches("sub/*.txt", "sub/deep/a.txt"));
         assert!(glob_matches("build/**", "build/a/b/c.o"));
+        assert!(glob_matches("**/foo.txt", "foo.txt"));
+        assert!(glob_matches("**/foo.txt", "a/b/foo.txt"));
+        assert!(!glob_matches("**/foo.txt", "barfoo.txt"));
+        assert!(glob_matches("a/**/b.txt", "a/b.txt"));
+        assert!(glob_matches("a/**/b.txt", "a/x/y/b.txt"));
+        assert!(!glob_matches("a/**/b.txt", "a/xb.txt"));
+        assert!(!glob_matches("a/**/b.txt", "ax/b.txt"));
         assert!(glob_matches("file?.txt", "file1.txt"));
         assert!(!glob_matches("file?.txt", "file12.txt"));
         assert!(glob_matches("sub/*.log", "sub\\error.log"));

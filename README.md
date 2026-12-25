@@ -2,7 +2,12 @@
 
 ArtifactDiff is a safe Rust recursive software artifact comparison engine and CLI designed for reproducible-build analysis and supply-chain inspection.
 
-## Status: v0.3.1 Complete
+## Status: v0.3.2 Complete
+
+What is new in `v0.3.2`:
+- **Nested `--exclude` & glob correctness:** archive comparators (`tar`, `zip`, `ar`) now propagate logical path prefixes across recursion while scoping dedup and persistent cache keys by prefix, and `glob_matches` supports `**/` zero-segment root matching (`**/foo.txt` matches `foo.txt`) using 1D rolling DP.
+- **Cleaner terminal diffs:** raw hex/ASCII `preview @0x...` lines are suppressed in terminal output when `TextHunk` or `StructuralChange` diffs are already present (opt back in with `--raw-previews`; sizes, BLAKE3 digests, byte ranges, and `--json` previews are always retained).
+- **Wider pure-Rust ZIP support & packaging:** `ZipComparator` now decompresses `Bzip2` (`12`) and `Zstd` (`93`) entries natively via `bzip2-rs` and `ruzstd`, and `artifactdiff-cli` includes `cargo-binstall` metadata.
 
 What is new in `v0.3.0`:
 - **Actionable binary diffs:** bounded hex/ASCII `ByteDiffPreview` snippets on differing binary runs (rendered in terminal, JSON, and script-free HTML), pure-Rust DWARF compilation-unit metadata diffing (`gimli`: `DW_AT_name`, `DW_AT_comp_dir`, `DW_AT_producer`), and structural PE (`PE32`/`PE64`) and Mach-O (`MachO32`/`MachO64`) comparison via `object`.
@@ -18,13 +23,19 @@ What is new in `v0.3.0`:
 cargo install artifactdiff-cli
 ```
 
+Or install prebuilt binaries with `cargo-binstall`:
+
+```bash
+cargo binstall artifactdiff-cli
+```
+
 ### Prebuilt Binaries
 
-Download archives and `SHA256SUMS.txt` from the [v0.3.1 GitHub Release](https://github.com/legend048/artifactdiff/releases/tag/v0.3.1):
+Download archives and `SHA256SUMS.txt` from the [v0.3.2 GitHub Release](https://github.com/legend048/artifactdiff/releases/tag/v0.3.2):
 
-- **Linux (`x86_64`):** `artifactdiff-v0.3.1-x86_64-unknown-linux-gnu.tar.gz`
-- **macOS (`aarch64`):** `artifactdiff-v0.3.1-aarch64-apple-darwin.tar.gz`
-- **Windows (`x86_64`):** `artifactdiff-v0.3.1-x86_64-pc-windows-msvc.zip`
+- **Linux (`x86_64`):** `artifactdiff-v0.3.2-x86_64-unknown-linux-gnu.tar.gz`
+- **macOS (`aarch64`):** `artifactdiff-v0.3.2-aarch64-apple-darwin.tar.gz`
+- **Windows (`x86_64`):** `artifactdiff-v0.3.2-x86_64-pc-windows-msvc.zip`
 
 Verify checksums:
 
@@ -35,7 +46,7 @@ sha256sum -c SHA256SUMS.txt
 ### Build from Source
 
 ```bash
-cargo install --git https://github.com/legend048/artifactdiff --tag v0.3.1 artifactdiff-cli
+cargo install --git https://github.com/legend048/artifactdiff --tag v0.3.2 artifactdiff-cli
 ```
 
 Or clone and build a release binary:
@@ -70,10 +81,6 @@ Right:  build-b (directory)
     right_blake3: edc5571b7f2a05d47203a8a129af6ceb588b05d87e05c47d1b80d30b7767cf64
     first_diff_offset: 2
     diff_ranges: 2..4, 5..17, 20..22, 23..35
-    preview @0x2: - "version":"1.0.0","target":"x86_64"}" (76657273696f6e223a22312e302e30222c22746172676574223a227838365f3634227d) | + "target":"x86_64","version":"1.0.1"}" (746172676574223a227838365f3634222c2276657273696f6e223a22312e302e31227d)
-    preview @0x5: - "sion":"1.0.0","target":"x86_64"}" (73696f6e223a22312e302e30222c22746172676574223a227838365f3634227d) | + "get":"x86_64","version":"1.0.1"}" (676574223a227838365f3634222c2276657273696f6e223a22312e302e31227d)
-    preview @0x14: - "target":"x86_64"}" (746172676574223a227838365f3634227d) | + "version":"1.0.1"}" (76657273696f6e223a22312e302e31227d)
-    preview @0x17: - "get":"x86_64"}" (676574223a227838365f3634227d) | + "sion":"1.0.1"}" (73696f6e223a22312e302e31227d)
     structural [json.value] /version: "1.0.0" -> "1.0.1"
   [renamed] new.txt
     metadata rename.from: old.txt -> new.txt
@@ -81,7 +88,7 @@ Right:  build-b (directory)
 
 Exit code: `1` (complete and different).
 
-Note: `manifest.json` intentionally retains raw `preview` lines above `structural [json.value]` so differing raw bytes are never hidden.
+Note: Raw `preview @0x...` lines are omitted in terminal output when text or structural diffs exist unless `--raw-previews` is passed, while sizes, BLAKE3 digests, byte ranges, and `--json` previews are always retained.
 
 ## Benchmark Highlights
 
@@ -121,7 +128,7 @@ python3 benches/run_benchmarks.py --diffoscope "$(which diffoscope)" --trials 3 
 - UTF-8 text (bounded size/lines, CRLF vs LF preserved, automatic raw fallback)
 - JSON objects/arrays (key-order/whitespace-independent JSON-pointer structural diff, residual raw diffs preserved)
 - Directories (recursive, exact-hash rename detection, never follows symlinks)
-- ZIP / ZIP64 (pure-Rust Central Directory reader, duplicate member names preserved as `name#occurrence`, parallel decompression, exact-hash renames, metadata/order changes, traversal-safe logical paths)
+- ZIP / ZIP64 (pure-Rust Central Directory reader, `Stored`/`Deflate`/`Bzip2`/`Zstd` decompression, duplicate member names preserved as `name#occurrence`, parallel decompression, exact-hash renames, metadata/order changes, traversal-safe logical paths)
 - TAR (recursive, single-pass spooling, arbitrary reordering, duplicates preserved, exact-hash renames, symlinks compared as data)
 - Gzip, Bzip2, XZ, and Zstandard streams (pure-Rust bounded streaming decompression via `flate2`, `bzip2-rs`, `lzma-rs`, `ruzstd`)
 - ELF, PE, and Mach-O (`object` + `gimli`: headers, build ID, sections with duplicates preserved, symbols, dynamic imports, DWARF compilation-unit metadata, residual raw diffs)
@@ -133,6 +140,7 @@ python3 benches/run_benchmarks.py --diffoscope "$(which diffoscope)" --trials 3 
 artifactdiff <LEFT> <RIGHT>
 artifactdiff <LEFT> <RIGHT> --threads 8 --stats
 artifactdiff <LEFT> <RIGHT> --exclude "*.log" --exclude "build/**" --ignore-metadata
+artifactdiff <LEFT> <RIGHT> --raw-previews
 artifactdiff <LEFT> <RIGHT> --cache --cache-max-size 256MiB --stats
 artifactdiff <LEFT> <RIGHT> --no-cache
 artifactdiff <LEFT> <RIGHT> --json report.json --html report.html

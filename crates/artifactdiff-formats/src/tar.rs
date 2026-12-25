@@ -364,12 +364,13 @@ fn compare_tar_member(
             }
             let left_art = Artifact::from_spooled(entry_path.clone(), ldata.clone())?;
             let right_art = Artifact::from_spooled(entry_path.clone(), rdata.clone())?;
-            let mut child = ctx.compare_child_with_digests(
+            let mut child = ctx.compare_child_with_digests_at(
                 &left_art,
                 &right_art,
                 ArtifactPath::root(),
                 lhash,
                 rhash,
+                &seg.display_escaped(),
             )?;
             prefix_subtree(&mut child, seg);
             if child.kind == DiffKind::Identical && meta_details.is_empty() {

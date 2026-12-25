@@ -11,7 +11,9 @@ use artifactdiff_core::{
     PersistentCacheConfig, DEFAULT_PERSISTENT_CACHE_MAX_BYTES, GIB, KIB, MIB,
 };
 use artifactdiff_formats::default_registry;
-use artifactdiff_report::{escape_terminal_str, render_html, render_json, render_terminal};
+use artifactdiff_report::{
+    escape_terminal_str, render_html, render_json, render_terminal_with_options, TerminalOptions,
+};
 use clap::Parser;
 
 #[derive(Debug, Parser)]
@@ -52,6 +54,9 @@ struct Cli {
     /// Ignore archive metadata differences (mtime, mode, uid/gid, member order).
     #[arg(long)]
     ignore_metadata: bool,
+    /// Always print raw hex/ASCII byte previews in terminal output even when text or structural diffs exist.
+    #[arg(long)]
+    raw_previews: bool,
     /// Number of worker threads for parallel comparison (default: available parallelism).
     #[arg(long, value_name = "N", value_parser = parse_positive_threads)]
     threads: Option<usize>,
@@ -188,14 +193,24 @@ fn run(cli: Cli) -> Result<ComparisonStatus> {
             fs::write(json_path, format!("{json_output}\n")).with_context(|| {
                 format!("failed to write JSON report to {}", json_path.display())
             })?;
-            let terminal = render_terminal(&report);
+            let terminal = render_terminal_with_options(
+                &report,
+                TerminalOptions {
+                    raw_previews: cli.raw_previews,
+                },
+            );
             let mut stdout = io::stdout().lock();
             stdout
                 .write_all(terminal.as_bytes())
                 .context("failed to write terminal report")?;
         }
     } else {
-        let terminal = render_terminal(&report);
+        let terminal = render_terminal_with_options(
+            &report,
+            TerminalOptions {
+                raw_previews: cli.raw_previews,
+            },
+        );
         let mut stdout = io::stdout().lock();
         stdout
             .write_all(terminal.as_bytes())

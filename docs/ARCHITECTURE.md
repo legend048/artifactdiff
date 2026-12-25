@@ -10,9 +10,9 @@ artifactdiff/
   README.md
   crates/
     artifactdiff-core/      # Data model, budgets, spooler, scheduler, caches, engine
-    artifactdiff-formats/   # Raw, text, directory, ZIP, TAR, gzip, ELF, ar comparators
+    artifactdiff-formats/   # Raw, text, JSON, dir, ZIP/ZIP64, TAR, gzip/bzip2/xz/zstd, ELF/PE/Mach-O+DWARF, ar
     artifactdiff-report/    # Terminal, JSON (schema v1), and script-free HTML renderers
-    artifactdiff-cli/       # CLI binary and M1-M5 integration tests
+    artifactdiff-cli/       # CLI binary and integration tests (cli_m1..cli_m5, cli_v02, cli_v03)
   benches/
     run_benchmarks.py       # Reproducible end-to-end benchmark harness
   fuzz/                     # Excluded cargo-fuzz package and seed corpus

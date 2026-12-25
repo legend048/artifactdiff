@@ -1,8 +1,28 @@
 # ArtifactDiff Progress Log
 
+## v0.3.2 — Nested `--exclude` Fixes, Terminal Polish, and ZIP Codecs
+
+**Status:** Complete locally (pending git commit/tag/push and crates.io publish)
+
+### Files created or updated
+- Workspace & CLI manifests: `Cargo.toml` (bumped to `0.3.2`, pinned internal dep versions), `crates/artifactdiff-cli/Cargo.toml` (added `[package.metadata.binstall]` metadata matching `.github/workflows/release.yml`)
+- Core: `crates/artifactdiff-core/src/path.rs` (1D rolling DP `glob_matches` with `**/` zero-segment root matching), `crates/artifactdiff-core/src/cache.rs` (`DedupKey::exclude_prefix` + `with_exclude_prefix`), `crates/artifactdiff-core/src/engine.rs` (`compare_child_with_digests_at`, `effective_exclude_prefix`, prefix-scoped persistent cache digest)
+- Formats: `crates/artifactdiff-formats/src/{tar,zip,ar}.rs` (pass member segment via `compare_child_with_digests_at`), `crates/artifactdiff-formats/src/zip.rs` (wired pure-Rust `bzip2-rs` method `12` and `ruzstd` method `93`)
+- Report & CLI: `crates/artifactdiff-report/src/terminal.rs` + `src/lib.rs` (`TerminalOptions`, `render_terminal_with_options`, hide redundant `preview @0x...` lines when `TextHunk`/`StructuralChange` exist), `crates/artifactdiff-cli/src/main.rs` (`--raw-previews`)
+- Tests & docs: `crates/artifactdiff-cli/tests/cli_v03.rs` (3 new integration tests), `README.md`, `AGENTS.md`, `docs/SECURITY.md`, `docs/ARCHITECTURE.md`, `docs/PROGRESS.md`
+
+### Verification results
+1. Windows (`VS 2019 BuildTools 14.29.30133`):
+   - `cargo fmt --all -- --check`: passed (exit 0).
+   - `cargo clippy --workspace --all-targets -- -D warnings`: passed (exit 0, zero warnings in crate code; Cargo emitted `redundant_homepage` manifest warnings because `homepage` equals `repository`).
+   - `cargo test --workspace`: passed (**102 passed, 0 failed**: 27 core, 11 formats, 5 proptests, 4 report, 1 CLI unit, 12 M1, 8 M2, 5 M3, 6 M4, 4 M5, 4 v0.2, 15 v0.3).
+   - `cargo package --allow-dirty -p artifactdiff-core`: passed (exit 0).
+
+---
+
 ## v0.3.1 — Packaging Metadata, macOS CI, and Automated Releases
 
-**Status:** Pending CI and crates.io publish
+**Status:** Complete (released on GitHub and published to crates.io)
 
 ### Files created or updated
 - Workspace & crate manifests: `Cargo.toml`, `crates/artifactdiff-{core,formats,report,cli}/Cargo.toml` (bumped to `0.3.1`, added crates.io metadata and descriptions, pinned internal dep versions)

@@ -24,7 +24,7 @@ Every compared artifact is treated as untrusted input.
 - Timeouts are cooperative unless enforced by an external supervisor.
 - OS temporary files are cleaned via RAII `NamedTempFile` on normal exit, error, and cancellation; abrupt crashes (`SIGKILL`, power loss) may leave temp files behind.
 - Persistent cache records may contain extracted diff snippets from compared artifacts. Use only private local storage when caching sensitive artifacts.
-- ZIP compression methods other than `Stored` (`0`) and `Deflate` (`8`) are reported as `Incomplete` (`malformed_zip_entry` / `unsupported ZIP compression method`).
+- ZIP compression methods other than `Stored` (`0`), `Deflate` (`8`), `Bzip2` (`12`), and `Zstd` (`93`) are reported as `Incomplete` (`malformed_zip_entry` / `unsupported ZIP compression method`).
 - DWARF comparison extracts compilation-unit metadata (`DW_AT_name`, `DW_AT_comp_dir`, `DW_AT_producer`, capped at `64` units / `128` diffs); disassembly and line-table diffs are not implemented.
 - `.deb` `lz4` members are flagged with `unsupported_compression_codec` and compared raw (`gzip`, `bzip2`, `xz`, and `zstd` are natively supported).
 

@@ -134,6 +134,14 @@ impl CompareContext {
         compare_node_with_ctx(left, right, &child_ctx, node_path)
     }
 
+    fn effective_exclude_prefix(&self) -> String {
+        if self.options.exclude_globs.is_empty() || self.current_prefix.is_empty() {
+            String::new()
+        } else {
+            self.current_prefix.join("/")
+        }
+    }
+
     /// Recursively compare two regular child artifacts with known BLAKE3 content digests,
     /// consulting and populating the per-run deduplication cache.
     pub fn compare_child_with_digests(
@@ -144,7 +152,50 @@ impl CompareContext {
         left_blake3: &str,
         right_blake3: &str,
     ) -> Result<DiffNode, CompareError> {
-        let child_ctx = self.child();
+        self.compare_child_with_digests_inner(
+            left,
+            right,
+            node_path,
+            left_blake3,
+            right_blake3,
+            None,
+        )
+    }
+
+    /// Recursively compare two regular child artifacts with known BLAKE3 content digests
+    /// at `depth + 1` with `segment` appended to `current_prefix`.
+    pub fn compare_child_with_digests_at(
+        &self,
+        left: &Artifact,
+        right: &Artifact,
+        node_path: ArtifactPath,
+        left_blake3: &str,
+        right_blake3: &str,
+        segment: &str,
+    ) -> Result<DiffNode, CompareError> {
+        self.compare_child_with_digests_inner(
+            left,
+            right,
+            node_path,
+            left_blake3,
+            right_blake3,
+            Some(segment),
+        )
+    }
+
+    fn compare_child_with_digests_inner(
+        &self,
+        left: &Artifact,
+        right: &Artifact,
+        node_path: ArtifactPath,
+        left_blake3: &str,
+        right_blake3: &str,
+        segment: Option<&str>,
+    ) -> Result<DiffNode, CompareError> {
+        let child_ctx = match segment {
+            Some(s) if !s.is_empty() => self.child_at(s),
+            _ => self.child(),
+        };
         if let Err(exceeded) = child_ctx.budget.check_depth(child_ctx.depth) {
             return Ok(incomplete_with_limit(node_path, exceeded));
         }
@@ -164,12 +215,14 @@ impl CompareContext {
         } else {
             child_ctx.registry.select(left.format, right.format)
         };
+        let prefix_scope = child_ctx.effective_exclude_prefix();
         let key = DedupKey::new(
             comparator.name(),
             left_blake3,
             right_blake3,
             child_ctx.options.shallow,
-        );
+        )
+        .with_exclude_prefix(prefix_scope.clone());
 
         if let Some(hit) = child_ctx.dedup_cache.get(&key) {
             if let Err(exceeded) = child_ctx
@@ -185,12 +238,17 @@ impl CompareContext {
         }
 
         let pkey = child_ctx.persistent_cache.as_ref().map(|_| {
+            let scoped_digest = if prefix_scope.is_empty() {
+                child_ctx.semantic_options_digest.clone()
+            } else {
+                scoped_options_digest(&child_ctx.semantic_options_digest, &prefix_scope)
+            };
             PersistentCacheKey::new(
                 comparator.name(),
                 comparator.version(),
                 left_blake3,
                 right_blake3,
-                &child_ctx.semantic_options_digest,
+                scoped_digest,
             )
         });
         if let (Some(pcache), Some(ref pk)) = (&child_ctx.persistent_cache, &pkey) {
@@ -573,6 +631,15 @@ fn collect_diagnostics(node: &DiffNode, out: &mut Vec<Diagnostic>) {
 /// Format an arbitrary byte slice as lowercase hex (re-exported helper).
 pub fn hex_digest(bytes: &[u8]) -> String {
     bytes_to_hex(bytes)
+}
+
+fn scoped_options_digest(base: &str, prefix: &str) -> String {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(&(base.len() as u64).to_le_bytes());
+    hasher.update(base.as_bytes());
+    hasher.update(&(prefix.len() as u64).to_le_bytes());
+    hasher.update(prefix.as_bytes());
+    hasher.finalize().to_hex().to_string()
 }
 
 #[cfg(test)]

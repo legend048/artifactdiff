@@ -102,7 +102,7 @@ checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
 
 [[package]]
 name = "artifactdiff-cli"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "anyhow",
  "ar",
@@ -120,7 +120,7 @@ dependencies = [
 
 [[package]]
 name = "artifactdiff-core"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "blake3",
  "rayon",
@@ -133,7 +133,7 @@ dependencies = [
 
 [[package]]
 name = "artifactdiff-formats"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "ar",
  "artifactdiff-core",
@@ -154,7 +154,7 @@ dependencies = [
 
 [[package]]
 name = "artifactdiff-report"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "artifactdiff-core",
  "serde_json",

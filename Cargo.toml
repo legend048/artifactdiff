@@ -9,7 +9,7 @@ members = [
 exclude = ["fuzz"]
 
 [workspace.package]
-version = "0.3.1"
+version = "0.3.2"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/legend048/artifactdiff"
@@ -44,6 +44,6 @@ tar = "0.4"
 tempfile = "3"
 thiserror = "2"
 zip = { version = "2", default-features = false, features = ["deflate"] }
-artifactdiff-core = { version = "0.3.1", path = "crates/artifactdiff-core" }
-artifactdiff-formats = { version = "0.3.1", path = "crates/artifactdiff-formats" }
-artifactdiff-report = { version = "0.3.1", path = "crates/artifactdiff-report" }
+artifactdiff-core = { version = "0.3.2", path = "crates/artifactdiff-core" }
+artifactdiff-formats = { version = "0.3.2", path = "crates/artifactdiff-formats" }
+artifactdiff-report = { version = "0.3.2", path = "crates/artifactdiff-report" }

@@ -27,8 +27,21 @@ pub fn escape_terminal_str(input: &str) -> String {
     out
 }
 
+/// Options controlling human-readable terminal report rendering.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TerminalOptions {
+    /// Always render `ByteSummary` hex/ASCII `preview` lines even when
+    /// higher-level `TextHunk` or `StructuralChange` diffs are present on the node.
+    pub raw_previews: bool,
+}
+
 /// Render a human-readable terminal report with all untrusted strings escaped.
 pub fn render_terminal(report: &ComparisonReport) -> String {
+    render_terminal_with_options(report, TerminalOptions::default())
+}
+
+/// Render a human-readable terminal report using the provided [`TerminalOptions`].
+pub fn render_terminal_with_options(report: &ComparisonReport, options: TerminalOptions) -> String {
     let mut out = String::new();
     let status = match report.status {
         ComparisonStatus::Identical => "identical",
@@ -67,7 +80,7 @@ pub fn render_terminal(report: &ComparisonReport) -> String {
         }
     }
 
-    render_node(&mut out, &report.root, 0);
+    render_node(&mut out, &report.root, 0, options);
 
     if let Some(stats) = &report.stats {
         let _ = writeln!(out, "Stats:");
@@ -85,7 +98,7 @@ pub fn render_terminal(report: &ComparisonReport) -> String {
     out
 }
 
-fn render_node(out: &mut String, node: &DiffNode, indent: usize) {
+fn render_node(out: &mut String, node: &DiffNode, indent: usize, options: TerminalOptions) {
     let pad = " ".repeat(indent);
     let kind = match node.kind {
         DiffKind::Identical => "identical",
@@ -106,6 +119,13 @@ fn render_node(out: &mut String, node: &DiffNode, indent: usize) {
             escape_terminal_str(&node.path.display_escaped())
         );
     }
+
+    let has_rich_diff = node.details.iter().any(|d| {
+        matches!(
+            d,
+            DiffDetail::TextHunk { .. } | DiffDetail::StructuralChange { .. }
+        )
+    });
 
     for detail in &node.details {
         match detail {
@@ -138,16 +158,18 @@ fn render_node(out: &mut String, node: &DiffNode, indent: usize) {
                     };
                     let _ = writeln!(out, "{pad}  diff_ranges: {}{extra}", shown.join(", "));
                 }
-                for preview in previews.iter().take(4) {
-                    let _ = writeln!(
-                        out,
-                        "{pad}  preview @0x{:x}: - \"{}\" ({}) | + \"{}\" ({})",
-                        preview.offset,
-                        escape_terminal_str(&preview.left_ascii),
-                        escape_terminal_str(&preview.left_hex),
-                        escape_terminal_str(&preview.right_ascii),
-                        escape_terminal_str(&preview.right_hex),
-                    );
+                if options.raw_previews || !has_rich_diff {
+                    for preview in previews.iter().take(4) {
+                        let _ = writeln!(
+                            out,
+                            "{pad}  preview @0x{:x}: - \"{}\" ({}) | + \"{}\" ({})",
+                            preview.offset,
+                            escape_terminal_str(&preview.left_ascii),
+                            escape_terminal_str(&preview.left_hex),
+                            escape_terminal_str(&preview.right_ascii),
+                            escape_terminal_str(&preview.right_hex),
+                        );
+                    }
                 }
             }
             DiffDetail::TextHunk {
@@ -231,7 +253,7 @@ fn render_node(out: &mut String, node: &DiffNode, indent: usize) {
     }
 
     for child in &node.children {
-        render_node(out, child, indent + 2);
+        render_node(out, child, indent + 2, options);
     }
 }
 
@@ -250,5 +272,76 @@ mod tests {
         assert!(escaped.contains("\\x1b[31m"));
         assert!(escaped.contains("\\r"));
         assert!(escaped.contains("\\x85"));
+    }
+
+    #[test]
+    fn hides_raw_previews_when_rich_diff_present_unless_opted_in() {
+        use artifactdiff_core::{
+            ArtifactPath, ArtifactRef, ByteDiffPreview, ByteRange, FileKind, REPORT_SCHEMA_VERSION,
+        };
+
+        let make_report = |with_structural: bool| {
+            let mut root = DiffNode::new(ArtifactPath::root(), DiffKind::ContentChanged);
+            root.details.push(DiffDetail::ByteSummary {
+                left_size: 10,
+                right_size: 10,
+                left_blake3: "aa".into(),
+                right_blake3: "bb".into(),
+                first_diff_offset: Some(2),
+                ranges: vec![ByteRange { start: 2, end: 4 }],
+                ranges_truncated: false,
+                previews: vec![ByteDiffPreview {
+                    offset: 2,
+                    left_hex: "6162".into(),
+                    right_hex: "6364".into(),
+                    left_ascii: "ab".into(),
+                    right_ascii: "cd".into(),
+                }],
+            });
+            if with_structural {
+                root.kind = DiffKind::StructureChanged;
+                root.details.push(DiffDetail::StructuralChange {
+                    category: "json.value".into(),
+                    item: "/version".into(),
+                    left: Some("\"1.0.0\"".into()),
+                    right: Some("\"1.0.1\"".into()),
+                });
+            }
+            ComparisonReport {
+                schema_version: REPORT_SCHEMA_VERSION,
+                status: ComparisonStatus::Different,
+                complete: true,
+                has_differences: true,
+                left: ArtifactRef {
+                    display: "left".into(),
+                    raw_bytes_hex: "6c".into(),
+                    kind: FileKind::Regular,
+                    size: Some(10),
+                },
+                right: ArtifactRef {
+                    display: "right".into(),
+                    raw_bytes_hex: "72".into(),
+                    kind: FileKind::Regular,
+                    size: Some(10),
+                },
+                diagnostics: Vec::new(),
+                root,
+                stats: None,
+            }
+        };
+
+        let rich = make_report(true);
+        let default_rich = render_terminal(&rich);
+        assert!(!default_rich.contains("preview @0x"));
+        assert!(default_rich.contains("structural [json.value] /version"));
+        assert!(default_rich.contains("sizes: left=10 right=10"));
+
+        let opt_in_rich =
+            render_terminal_with_options(&rich, TerminalOptions { raw_previews: true });
+        assert!(opt_in_rich.contains("preview @0x2"));
+
+        let raw_only = make_report(false);
+        let default_raw = render_terminal(&raw_only);
+        assert!(default_raw.contains("preview @0x2"));
     }
 }

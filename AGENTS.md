@@ -5,9 +5,9 @@ GitHub: `https://github.com/legend048/artifactdiff` (public, branch `main`).
 
 ## Current State
 
-- **Version:** `0.3.1` (crates.io metadata, macOS CI, automated release workflow).
-- **Completed:** M1 (foundation), M2 (dir/ZIP/TAR/gzip + bounded spooler), M3 (Rayon scheduler + per-run dedup), M4 (ELF + Unix `ar`/`.deb`), M5 (persistent cache + script-free HTML), M6 (`proptest`, `cargo-fuzz`, benchmarks, docs, CI), `v0.2.0` (`redb` cache, `xz`/`zstd`, parallel ZIP, OS peak RSS), and `v0.3.0` (`ByteDiffPreview`, `gimli` DWARF metadata, PE/Mach-O, pure-Rust `bzip2`, exact-hash `DiffKind::Renamed`, pure-Rust ZIP/ZIP64 CD reader with duplicate names, `--exclude`/`--ignore-metadata`, structured `JsonComparator`, Unix FIFO test).
-- **Checks passing on `v0.3.0`:** `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` (`98` Windows / `99` Linux incl. FIFO), `cargo build --release -p artifactdiff-cli`, Linux `diffoscope 314` benchmark (`zip_1000_t8`: `42.17 ms`, `358.45x`), and `cargo +nightly fuzz run fuzz_parsers -- -max_total_time=60` (`120,263` runs, `0` crashes).
+- **Version:** `0.3.2` (nested `--exclude` + prefix-scoped caches, `**/` zero-segment glob fix, cleaner terminal output with `--raw-previews`, ZIP `Bzip2`/`Zstd` decompression, `cargo-binstall` metadata).
+- **Completed:** M1 (foundation), M2 (dir/ZIP/TAR/gzip + bounded spooler), M3 (Rayon scheduler + per-run dedup), M4 (ELF + Unix `ar`/`.deb`), M5 (persistent cache + script-free HTML), M6 (`proptest`, `cargo-fuzz`, benchmarks, docs, CI), `v0.2.0` (`redb` cache, `xz`/`zstd`, parallel ZIP, OS peak RSS), `v0.3.0` (`ByteDiffPreview`, `gimli` DWARF metadata, PE/Mach-O, pure-Rust `bzip2`, exact-hash `DiffKind::Renamed`, pure-Rust ZIP/ZIP64 CD reader with duplicate names, `--exclude`/`--ignore-metadata`, structured `JsonComparator`, Unix FIFO test), `v0.3.1` (crates.io publish, macOS CI, automated release workflow), and `v0.3.2` (local verification passing).
+- **Checks passing on `v0.3.2` (Windows):** `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` (`102` passed, `0` failed), and `cargo package --allow-dirty -p artifactdiff-core`. Earlier `v0.3.0` Linux checks: `diffoscope 314` benchmark (`zip_1000_t8`: `42.17 ms`, `358.45x`) and `cargo +nightly fuzz run fuzz_parsers -- -max_total_time=60` (`120,263` runs, `0` crashes).
 
 ## Architecture & Dependency Direction
 
@@ -48,7 +48,7 @@ cargo +nightly fuzz run fuzz_parsers -- -max_total_time=30
 
 ## Known Limitations
 
-- ZIP compression methods other than `Stored` (`0`) and `Deflate` (`8`) are reported as `Incomplete`.
+- ZIP compression methods other than `Stored` (`0`), `Deflate` (`8`), `Bzip2` (`12`), and `Zstd` (`93`) are reported as `Incomplete`.
 - `.deb` `lz4` members are flagged with `unsupported_compression_codec` and compared raw (`gzip`, `bzip2`, `xz`, `zstd` are natively supported).
 - ELF/PE/Mach-O parsing loads up to `max_elf_bytes` (`32 MiB` default) into memory; DWARF extraction covers CU metadata (`DW_AT_name`, `DW_AT_comp_dir`, `DW_AT_producer`, capped at `64` units / `128` diffs) without disassembly.
 - `ManagedMemory` and timeouts are cooperative, not hard OS limits.
